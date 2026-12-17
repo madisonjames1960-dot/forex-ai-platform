@@ -32,7 +32,7 @@ export default function AISettingsCard() {
             {d.configured ? <Badge tone="up">Key set</Badge> : <Badge tone="warn">Not connected</Badge>}</div>
           <p className="text-muted">Calls today: <span className="num text-ink">{d.usage_today.calls}/{d.usage_today.limit}</span> (your own cap, below the free tier). Errors today: {d.usage_today.errors}.
             {d.usage_today.last_error && <span className="block text-warn">Last error: {d.usage_today.last_error}</span>}</p>
-          {!d.configured && <p className="text-muted">Get a free key in Google AI Studio, then add <code className="text-ink">GEMINI_API_KEY</code> on the server (Render → Environment). Change the model with <code className="text-ink">GEMINI_MODEL</code> if needed.</p>}
+          {!d.configured && <p className="text-muted">Get a free key in Google AI Studio, then add <code className="text-ink">GEMINI_API_KEY</code> on the server (Vercel → forex-ai-api → Settings → Environment Variables). Change the model with <code className="text-ink">GEMINI_MODEL</code> if needed.</p>}
           <Button variant="ghost" onClick={test} disabled={busy || !d.configured}>{busy ? "Testing..." : "Test AI connection"}</Button>
           {msg && <p className={msg.ok ? "text-up" : "text-down"}>{msg.text}</p>}
           <p className="text-xs text-muted">The AI can only block or delay a trade the risk engine has already approved. It never sees your keys and cannot change trades or risk limits.</p>

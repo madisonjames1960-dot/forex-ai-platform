@@ -122,7 +122,7 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
   OANDA practice with ONE strategy, tiny risk (0.1%), and watch the first order appear in the OANDA app with
   the same stop/target, then run a cycle and confirm "Last healthy check" updates.
 
-## WEB APP ON VERCEL (IN PROGRESS) — owner's choices
+## WEB APP ON VERCEL (IN PROGRESS: deploy) — owner's choices
 - Host EVERYTHING free on Vercel: Next.js frontend project + FastAPI backend project (Python serverless).
   Database: Neon (free) added via Vercel dashboard Storage -> Neon, linked to the backend project.
   NOT Render (owner's Render workspace already has 12 free services sharing 750 hours) and NOT Supabase
@@ -152,25 +152,21 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
   cached 60 s), GET /api/risk/usage (daily/weekly loss, drawdown, open positions vs limits, currency exposure).
 - `pywebpush` is in backend/requirements.txt; backend/.python-version = 3.12.
 
-### Frontend: TODO (nothing done yet for the web-app step)
-1. API calls same-origin: in `lib/api.ts` default API_URL to "" (relative). In next.config.ts add
-   `rewrites: /api/:path* -> ${process.env.API_ORIGIN}/api/:path*` (API_ORIGIN = backend Vercel URL).
-2. PWA: `app/manifest.ts` (name "Forex AI", short_name "Forex AI", start_url /overview, display standalone,
-   theme #0a0a12, background #0a0a12, icons 192/512 + maskable), PNG icons in public/icons (purple "FX" mark),
-   apple-touch-icon, layout metadata appleWebApp + viewport-fit=cover, safe-area padding for the bottom nav.
-   `public/sw.js`: cache app shell + /_next/static (cache-first), network-first for pages, NEVER cache /api;
-   handle `push` (showNotification with title/body/tag, data.url) and `notificationclick` (focus/open url).
-   Register the SW in a client component in the root layout. Install prompt: Android `beforeinstallprompt`
-   button; iOS shows "Share -> Add to Home Screen" (push on iPhone only works after installing, iOS 16.4+).
-3. Settings -> Notifications card: "Turn on alerts on this device" (Notification.requestPermission ->
-   pushManager.subscribe with applicationServerKey from /api/push/config) -> POST /api/push/subscribe;
-   toggles for the 4 alert types (PUT /api/push/settings); "Send test alert"; recent alerts list.
-4. Trading terminal (Overview page): on xl screens a 3-column layout — left watchlist (price, change %,
-   spread, SVG sparkline, click selects pair), centre chart of the selected pair (reuse CandleChart, timeframe
-   buttons), right account card + risk meter bars (/api/risk/usage) + sessions; bottom tabs: open positions /
-   decision journal / upcoming events. On phones keep a stacked layout (watchlist cards, account, risk meter).
-5. Lab page: while any job is queued/running, POST /api/jobs/work every ~5 s (one request at a time).
-6. `next build` + eslint clean; check desktop and 390 px phone screens.
+### Frontend: DONE (next build + eslint clean)
+- Same-origin API: `lib/api.ts` API_URL defaults to "" (relative). `next.config.ts` rewrites `/api/:path*` to
+  `${API_ORIGIN}/api/:path*` (build fails on Vercel if API_ORIGIN is missing; localhost:8000 in dev).
+  `frontend/vercel.json` sends `x-vercel-enable-rewrite-caching: 0` on /api so Vercel never caches API answers.
+  Tested locally: login, setup, health and all terminal endpoints work through port 3000.
+- PWA: `app/manifest.ts`, icons in `public/icons` (made by Pillow), `public/sw.js` (never caches /api; push +
+  notificationclick), `lib/pwa.ts`, `components/PwaRegister.tsx` (production only), `components/InstallApp.tsx`
+  (Android install button; iPhone "Share -> Add to Home Screen" steps; can be hidden). Safe-area padding in globals.css.
+- Settings -> `components/NotificationsCard.tsx`: turn on/off on this device, 4 alert switches, test alert,
+  recent alerts. "Render" wording in Settings/Calendar/AI card now points to Vercel env settings.
+- Overview = trading terminal (`components/terminal.tsx`): xl 3 columns (watchlist with sparklines | chart of
+  selected pair | account, risk meter, sessions) + tabs (open positions / decision journal / upcoming events).
+  Phones: one column, chart first. Old "Major pairs" table and events card replaced by watchlist + events tab.
+- Lab: `lib/useJobDriver.ts` calls POST /api/jobs/work one at a time (5 s pause) while a job is active and the
+  page is visible.
 
 ### Deploy: TODO
 1. Push to GitHub. Create Vercel project `forex-ai-api` (root `backend`, framework FastAPI, function timeout

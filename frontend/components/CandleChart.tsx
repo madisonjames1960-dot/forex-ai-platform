@@ -18,8 +18,8 @@ function emaPoints(bars: CandleBar[], n: number) {
   return out;
 }
 
-export default function CandleChart({ bars, instrument, showEma = true, zones = [] }: {
-  bars: CandleBar[]; instrument: string; showEma?: boolean; zones?: Zone[];
+export default function CandleChart({ bars, instrument, showEma = true, zones = [], heightClass = "h-[360px] sm:h-[460px]" }: {
+  bars: CandleBar[]; instrument: string; showEma?: boolean; zones?: Zone[]; heightClass?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -70,5 +70,5 @@ export default function CandleChart({ bars, instrument, showEma = true, zones = 
     }));
   }, [zones, bars]);
 
-  return <div ref={box} className="h-[360px] w-full sm:h-[460px]" />;
+  return <div ref={box} className={`w-full ${heightClass}`} />;
 }

@@ -1,5 +1,6 @@
-// Small API client. The backend URL comes from NEXT_PUBLIC_API_URL.
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+// Small API client. Calls go to this website's own address (/api/...), and Next.js forwards them to the
+// backend (see the rewrites in next.config.ts). NEXT_PUBLIC_API_URL can still point straight at a backend.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
 const TOKEN_KEY = "fxai_token";
 
 export class ApiError extends Error {
@@ -40,6 +41,8 @@ export async function api<T>(path: string, init: RequestInit = {}, timeoutMs = 7
   }
   if (res.status === 401 && !path.startsWith("/api/auth/login")) {
     token.clear();
+    // A full page load on purpose: it drops all signed-in state. This runs outside React, so no router here.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) window.location.href = "/login";
   }
   let body: unknown = null;
@@ -178,3 +181,11 @@ export type Finding = { type: "info" | "warning" | "suggestion"; title: string; 
 export type ResearchReportT = { id: number; findings: Finding[]; summary: string | null; time: string };
 export type AIRecord = { decision?: string; confidence?: number; reasoning?: string; evidence_for?: string[]; evidence_against?: string[];
   invalidation?: string; missing_data?: string[]; error?: string; model?: string };
+
+// ---- Web app: trading terminal ----
+export type WatchRow = { instrument: string; name: string; bid: number | null; ask: number | null; mid: number | null;
+  spread_pips: number | null; stale: boolean; market_open: boolean | null; change_pct: number | null; day_open: number | null;
+  day_high: number | null; day_low: number | null; spark: number[]; live: boolean };
+export type RiskMeter = { name: string; used: number; limit: number; unit: string; pct: number };
+export type RiskUsage = { meters: RiskMeter[]; currency_exposure: { currency: string; positions: number; limit: number }[];
+  risk_per_trade_pct: number; account: PaperAccountInfo };

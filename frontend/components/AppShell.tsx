@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api, token } from "@/lib/api";
 import ControlsBar from "./Controls";
+import InstallApp from "./InstallApp";
 
 const NAV = [
   { href: "/overview", label: "Overview", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
@@ -48,6 +49,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       .finally(() => clearTimeout(slow));
   }, [router]);
 
+  const wide = pathname.startsWith("/overview"); // the trading terminal uses the full screen width
+
   const signOut = () => {
     token.clear();
     router.replace("/login");
@@ -80,6 +83,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
         <div className="mt-6"><ControlsBar /></div>
+        <div className="mt-4"><InstallApp /></div>
         <div className="mt-auto border-t border-line pt-4">
           <p className="truncate text-sm">{user.name}</p>
           <p className="truncate text-xs text-muted">{user.email}</p>
@@ -87,14 +91,16 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-line bg-bg/90 px-4 py-3 backdrop-blur lg:hidden">
+      <header className="safe-top sticky top-0 z-20 border-b border-line bg-bg/90 backdrop-blur lg:hidden">
+        <div className="flex items-center justify-between px-4 py-3">
         <Logo />
-        <div className="flex items-center gap-3"><ControlsBar compact /><button onClick={signOut} className="text-xs text-muted underline">Sign out</button></div>
+        <div className="flex items-center gap-3"><InstallApp compact /><ControlsBar compact /><button onClick={signOut} className="text-xs text-muted underline">Sign out</button></div>
+        </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl flex-1 p-4 pb-24 sm:p-6 lg:pb-6">{children}</main>
+      <main className={`pb-nav mx-auto w-full flex-1 p-4 sm:p-6 ${wide ? "max-w-[1680px]" : "max-w-6xl"}`}>{children}</main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-line bg-panel/95 backdrop-blur lg:hidden">
+      <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-line bg-panel/95 backdrop-blur lg:hidden">
         {NAV.map((n) => {
           const active = pathname.startsWith(n.href);
           return (

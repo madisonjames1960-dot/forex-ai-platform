@@ -53,7 +53,7 @@ export default function CalendarPage() {
 
       {d && !d.configured && (
         <Card title="Not connected">
-          <p className="text-sm text-muted">Get a free developer key at financecalendar.com/api, then add it to the backend as <code className="text-ink">FINANCE_CALENDAR_API_KEY</code> (Render → Environment) and redeploy. Until then, news risk shows as unknown.</p>
+          <p className="text-sm text-muted">Get a free developer key at financecalendar.com/api, then add it to the backend as <code className="text-ink">FINANCE_CALENDAR_API_KEY</code> (Vercel → forex-ai-api → Settings → Environment Variables) and redeploy. Until then, news risk shows as unknown.</p>
         </Card>
       )}
 

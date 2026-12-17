@@ -7,7 +7,8 @@ AI-assisted Forex market intelligence with independent risk controls.
 - `frontend/` — Next.js, TypeScript, Tailwind, TradingView Lightweight Charts
 - `HANDOFF.md` — build status and what comes next
 
-Hosting (all free tiers): **Neon** (database) + **Render** (backend) + **Vercel** (frontend).
+Hosting (all free tiers): **Vercel** (website `forex-ai` + backend `forex-ai-api`) + **Neon** (database, added in Vercel Storage)
++ **cron-job.org** (calls the backend every 5 minutes). The website installs on a phone as an app with push alerts.
 
 ---
 
@@ -70,23 +71,27 @@ set TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/forex_test
 python -m pytest -q
 ```
 
-## 3. Put it online (free)
+## 3. Put it online (free, Vercel)
 
-**Neon:** create a project, copy the connection string (`postgresql://...`). That is `DATABASE_URL`.
+Two Vercel projects deploy from this GitHub repo on every push:
+- **forex-ai-api**: Root Directory `backend` (FastAPI, 300 s function time, see `backend/vercel.json`).
+- **forex-ai**: Root Directory `frontend` (Next.js). Env `API_ORIGIN` = the forex-ai-api address. The website
+  forwards every `/api/...` call to the backend, so the browser only ever talks to one address.
 
-**Render (backend):** New → Blueprint → pick this GitHub repo (it reads `render.yaml`). Fill in:
-`DATABASE_URL`, `OWNER_SETUP_KEY`, `FRONTEND_ORIGINS` (your Vercel URL), `OANDA_API_TOKEN`, `OANDA_ACCOUNT_ID`, `FINANCE_CALENDAR_API_KEY`.
-`JWT_SECRET` is generated for you. Migrations run automatically on each start.
+Owner steps: Vercel → Storage → create a free **Neon** database and connect it to `forex-ai-api` (this sets
+`DATABASE_URL`), then redeploy. Add your OANDA, Gemini and calendar keys in forex-ai-api → Settings →
+Environment Variables. Create a free **cron-job.org** job: every 5 minutes, POST `https://<api>/api/cron/tick`
+with header `Authorization: Bearer <CRON_SECRET>`. After creating your owner account, **delete `OWNER_SETUP_KEY`**
+in forex-ai-api's settings. The full list of settings is in `HANDOFF.md`.
 
-**Vercel (frontend):** New Project → this repo → Root Directory `frontend` → add env var
-`NEXT_PUBLIC_API_URL` = your Render URL (e.g. `https://forex-ai-api.onrender.com`). Deploy.
-Then put the Vercel URL into Render's `FRONTEND_ORIGINS` and redeploy the backend.
-
-After creating your owner account, **delete `OWNER_SETUP_KEY` on Render**.
+`render.yaml` is the older Render setup and is no longer used.
 
 ### Free plan limits (important)
-- Render free sleeps after ~15 minutes without visits. The first visit after that takes up to a minute (the app shows "Waking up the server").
-- That is fine for the dashboard. It is **not** fine for a bot that must watch prices all day. From Phase 4 (paper trading), the price-watching worker runs on your PC; before live trading it must move to an always-on server (about $5–7/month).
+- Vercel runs the backend only when it is called. The cron-job.org job wakes it every 5 minutes to run one
+  trading check and move Lab jobs along. With the Lab page open, jobs move faster.
+- Checks every 5 minutes are fine for practice trading on 1-hour candles. Before any live trading, move to an
+  always-on server. You can still run `python -m app.trading.runner` on your PC for checks every minute.
+- Vercel Hobby (free) is for personal use. Before selling this, move to a paid plan.
 
 ## What Phase 2 adds
 - **Intelligence** page: every major pair checked on Daily, 4-hour and 1-hour (trend, market structure, ADX regime,
@@ -104,15 +109,14 @@ After creating your owner account, **delete `OWNER_SETUP_KEY` on Render**.
 3. Verdicts: **Promising** (passed every check, may go to paper trading), **Weak**, **Rejected**, **Not enough trades**.
    Nothing is ever called profitable. Tap a result for the full report (equity curve, trades, sessions, years).
 
-The background worker runs inside the backend on the free plan. If Render puts the server to sleep during a
-long test, the job restarts automatically next time the server wakes (up to 3 tries). To run jobs on your PC
-instead: set `RUN_WORKER=false` on Render, and on your PC run `python -m app.jobs.worker` with the same
-`DATABASE_URL`.
+On Vercel, long jobs run in small slices: while the Lab page is open it moves them along, and the 5-minute
+scheduler continues them when it is closed. Finished work is saved after each slice. To run jobs on your PC
+instead, run `python -m app.jobs.worker` with the same `DATABASE_URL`.
 
 ## What Phase 4 adds (risk engine + paper trading)
 1. **Trading → Start paper trading.** Then switch on strategies. Only strategy/pair pairs whose latest Lab verdict
    is **Promising** can be switched on.
-2. **Start the runner on your PC** (it must run all the time while you paper trade, because the free Render server sleeps):
+2. **Start the runner on your PC** (optional on Vercel: it checks every minute instead of every 5 minutes):
    ```
    cd backend
    .venv\Scripts\activate

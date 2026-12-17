@@ -5,6 +5,7 @@ import { fmtR, JobProgress, num, VerdictBadge } from "@/components/lab";
 import { Button, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ApiError, Coverage, Job, StrategyInfo } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { useJobDriver } from "@/lib/useJobDriver";
 
 const PAIRS = ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD", "USD_CAD", "USD_CHF", "NZD_USD"];
 const YEARS = [1, 2, 3, 5];
@@ -34,6 +35,7 @@ export default function LabPage() {
   const coverage = usePolling(() => api<{ coverage: Coverage[] }>("/api/lab/data"), 30000);
   const jobs = usePolling(() => api<{ jobs: Job[] }>("/api/lab/jobs?limit=15"), 3000);
   const active = jobs.data?.jobs.filter((j) => j.status === "queued" || j.status === "running") ?? [];
+  const working = useJobDriver(active.length > 0, jobs.refresh);
   const lastBacktest = jobs.data?.jobs.find((j) => j.kind === "backtest" && j.status === "done");
   const result = usePolling(() => (lastBacktest ? api<Job>(`/api/lab/jobs/${lastBacktest.id}`) : Promise.resolve(null)), 600000, String(lastBacktest?.id ?? "none"));
 
@@ -82,7 +84,12 @@ export default function LabPage() {
       </p>
       {msg && <p className={`rounded-xl border p-3 text-sm ${msg.ok ? "border-up/30 bg-up/10 text-up" : "border-down/30 bg-down/10 text-down"}`}>{msg.text}</p>}
       {jobs.error && <ErrorNote error={jobs.error} />}
-      {active.length > 0 && <div className="space-y-2">{active.map((j) => <JobProgress key={j.id} job={j} onCancel={() => cancel(j.id)} />)}</div>}
+      {active.length > 0 && (
+        <div className="space-y-2">
+          {active.map((j) => <JobProgress key={j.id} job={j} onCancel={() => cancel(j.id)} />)}
+          <p className="text-xs text-muted">{working ? "Working on it now. Keep this page open for the fastest progress." : "Waiting a moment before the next step."} With the page closed, the 5-minute scheduler continues the job.</p>
+        </div>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card title="1. Historical data (1-hour candles)">

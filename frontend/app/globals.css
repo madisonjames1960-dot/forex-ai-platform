@@ -25,3 +25,9 @@ html, body {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+/* Installed phone app: keep content clear of the notch and the home bar. */
+.safe-top { padding-top: env(safe-area-inset-top); }
+.safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+.pb-nav { padding-bottom: calc(6rem + env(safe-area-inset-bottom)); }
+@media (min-width: 1024px) { .pb-nav { padding-bottom: 1.5rem; } }

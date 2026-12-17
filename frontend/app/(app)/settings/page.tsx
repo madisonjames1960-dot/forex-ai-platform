@@ -1,6 +1,8 @@
 "use client";
 import { useState } from "react";
 import AISettingsCard from "@/components/AISettingsCard";
+import InstallApp from "@/components/InstallApp";
+import NotificationsCard from "@/components/NotificationsCard";
 import RiskSettingsForm from "@/components/RiskSettingsForm";
 import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ApiError, SystemStatus } from "@/lib/api";
@@ -46,7 +48,7 @@ export default function SettingsPage() {
             </div>
             {!s.data_provider.configured && (
               <p className="text-sm text-muted">
-                For security, the token is set on the server, not in this browser. Add <code className="text-ink">OANDA_API_TOKEN</code> and <code className="text-ink">OANDA_ACCOUNT_ID</code> to the backend&apos;s environment variables (Render &rarr; Environment), then redeploy. See the README for steps.
+                For security, the token is set on the server, not in this browser. Add <code className="text-ink">OANDA_API_TOKEN</code> and <code className="text-ink">OANDA_ACCOUNT_ID</code> to the backend&apos;s environment variables (Vercel &rarr; forex-ai-api &rarr; Settings &rarr; Environment Variables), then redeploy. See the README for steps.
               </p>
             )}
             <Button variant="ghost" onClick={runTest} disabled={testing || !s.data_provider.configured}>{testing ? "Testing..." : "Test connection"}</Button>
@@ -66,6 +68,9 @@ export default function SettingsPage() {
       </Card>
 
       <AISettingsCard />
+
+      <InstallApp />
+      <NotificationsCard />
 
       <Card title="Operating mode">
         {!s ? <Skeleton className="h-16" /> : (
