@@ -1,0 +1,198 @@
+# Handoff notes
+
+Plan doc (owner has it): "AI Forex Trading Platform — Architecture and Roadmap".
+
+## Decisions made by the owner
+- Data + demo broker: **OANDA v20 practice account**. Sources disagree on whether OANDA accepts Nigerian residents;
+  if it refuses, add a **cTrader Open API** adapter (not MT5: its Python library is Windows-only and can't run on Render).
+- Pairs: 7 majors (EUR_USD, GBP_USD, USD_JPY, AUD_USD, USD_CAD, USD_CHF, NZD_USD).
+- **Free tiers only.** Hosting: Vercel (frontend) + Render free (backend) + Neon free (Postgres). No Redis
+  (use a Postgres job queue when background jobs are needed). AI = Google Gemini free key (Phase 5).
+- Economic calendar: Finance Calendar **Free Developer** plan (personal use; 10 calls/day, 100/month, today..+6 days,
+  max 20 records per response, max 3 countries per request). Selling the platform later would need a paid plan.
+- Render free sleeps, so the always-on price-watching worker (Phase 4+) runs on the owner's Windows PC during
+  paper trading; it moves to a paid always-on host only before live trading.
+- Owner wants a **chat screen like Workflux's command center** (Phase 5): ask questions, explain trades,
+  safe commands like "pause new trades" / "emergency stop". Live trading must NEVER be enabled from chat.
+- Owner's working rules: plan first, small tested stages, ask before major changes, simple explanations,
+  never claim something works without testing, no fake data, no buttons that do nothing.
+
+## Phase 1 — Foundation: DONE
+Auth (single owner, setup key, lockout, audit), OANDA adapter, data validation, sessions, candles + cache
+fallback, dashboard (overview, markets, chart, settings). See git history / code.
+
+## Phase 2 — Market Intelligence: DONE (tested)
+- `app/analysis/indicators.py`: SMA, EMA, RSI, ATR, MACD, Bollinger, ADX (Wilder, SMA-seeded). Checked against
+  plain-loop reference implementations.
+- `app/analysis/structure.py`: swings (no look-ahead, tested), HH/HL/LH/LL, break of structure, S/R zones
+  (swings clustered within 0.5 ATR), regime (ADX + EMA50 slope + DI), volatility percentile.
+- `app/analysis/service.py`: D/H4/H1 analysis (300 bars, complete candles only, needs 220), bias score,
+  alignment, plain-English summary (rule-based, no AI). 60s cache.
+- `app/analysis/conditions.py`: Suitable / Caution / Stand aside from market hours, fresh price, spread limits,
+  data quality, news (30 min either side of high-impact events), session, volatility, direction.
+- `app/analysis/scanner.py`: candidate ideas (trend pullback, breakout, range reversion) with evidence,
+  "against" points and invalidation level. Labelled UNTESTED. Every scan is stored in `scan_results`.
+- `app/calendar/`: Finance Calendar adapter (strict parsing: events without clear time/currency/impact are
+  skipped and counted), refresh once per ~20h, call budget tracked in `api_usage`, 1-hour backoff after errors.
+- Frontend: Intelligence page, Calendar page, pair page analysis + EMA20/50 + S/R lines, overview events card,
+  settings calendar status. Desktop + mobile checked; no console errors.
+- Tests: 44 pytest tests pass on real PostgreSQL. `next build` passes; eslint 0 errors (1 harmless warning).
+- NOT yet verified: real OANDA and real Finance Calendar calls (need the owner's keys; the sandbox has no access).
+  The calendar's free-plan field names are not fully published, so check the first real refresh: Calendar page
+  shows "N events skipped" if the parser can't read them. If so, log one raw event and add its field names to
+  `_first(...)` lists in `app/calendar/provider.py`.
+
+## Phase 3 — Strategy Lab: DONE (tested)
+- History: `app/lab/history.py` pages OANDA candles (price=MBA, 5000 per page, includeFirst=false after the first),
+  stores the real open spread per candle (`candles.spread`), resumes from the last stored candle.
+- Jobs: `app/jobs/queue.py` (Postgres, FOR UPDATE SKIP LOCKED, heartbeat, stale re-queue up to 3 tries, cancel),
+  `app/jobs/worker.py` (thread inside the API when RUN_WORKER=true; or `python -m app.jobs.worker`).
+- Strategies: `app/strategies/library.py`, 7 strategies v1.0 (trend following, breakout, momentum, mean reversion,
+  price action, market structure, London breakout). `prepare()` builds arrays, `signal(i)` reads only index <= i.
+  Swing points are only used after confirmation (`confirmed_swings`). Tests prove no look-ahead for all 7.
+- Engine: `app/backtest/engine.py`. Entry at next bar open; buys at ask, sells at bid (+ slippage); real candle
+  spread or typical spread; stop before target in the same bar; gap past stop fills at the worse open; gap past
+  target fills only at the target; risk % sizing with leverage cap; exact USD conversion for the majors.
+- Metrics: `app/backtest/metrics.py`. Validation: `app/backtest/validation.py` (70/30 split with tuning on IS only,
+  4-window walk-forward, grid stability, 1.5x spread + 2x slippage stress, verdict rules in `decide()`).
+- Results stored in `backtest_runs`. API in `app/lab/routes.py`. UI: `/lab` and `/lab/runs/[id]`.
+- Sanity check: on pure random-walk data every strategy is rejected (no false "promising").
+- Speed: ~21s per pair for all 7 strategies on 5 years of H1 (slower on Render free).
+- Tests: 74 pytest tests pass. `next build` passes; eslint 0 errors.
+- NOT yet verified on real OANDA history (needs owner's token).
+
+## Phase 4 — Risk Engine + Paper Trading: DONE (tested)
+- Risk engine `app/risk/engine.py`: pure, deterministic, no AI imports. Checks emergency stop, mode, new-trades switch,
+  market hours, fresh price, spread, session, news (and calendar-unknown setting), daily/weekly loss (day starts
+  17:00 New York), drawdown from peak, max open positions, one per pair, per-currency exposure, stop side and
+  minimum distance, target and minimum reward:risk, size (risk % of equity, rounded down) and margin (leverage cap).
+  Entry price comes from the live bid/ask; size is computed by the engine. 26 tests, one per rule.
+- Settings in `risk_settings` (single row), changed only via PUT /api/risk/settings (bounds, daily<=weekly,
+  risk<=daily, audited with before/after and a list of loosened fields). Never changed automatically.
+- Broker interface + PaperBroker `app/execution/broker.py`: fills at ask/bid + slippage, idempotent
+  client_order_id (unique in DB), balance updated on close. Positions table has `simulated` flag.
+- Cycle `app/trading/cycle.py`: manages positions on M5 candles after entry (stop first) + live price + time exit,
+  MFE/MAE; processes each closed H1 bar once per deployment (`last_bar_time`), signal -> risk -> broker;
+  journals every decision (`decisions`); equity snapshots; heartbeat in `system_state`.
+- Runner `python -m app.trading.runner` (owner's PC). "Run one cycle now" button for testing.
+- Deployments only for latest Lab verdict 'promising' with the same strategy version.
+- Controls: /api/system/mode (live -> 403 until Phase 7), /api/system/emergency-stop, /api/system/new-trades,
+  close one / close all (typed confirmation). UI: Trading, Analytics, Settings risk form, controls on every screen.
+- Tests: 110 pytest pass. Browser walkthrough done (start paper, switch on, cycle, close, emergency stop).
+- Not done here: overnight financing (swap) is not simulated; paper fills ignore partial fills.
+
+## Phase 5 — AI agent + assistant: DONE (tested)
+- `app/ai/llm.py`: LLMClient interface + GeminiClient (REST v1beta generateContent, header x-goog-api-key, JSON mode,
+  function calling). Model turns are appended VERBATIM so Gemini 3+ thought signatures are returned (required).
+  Daily call cap in `ai_usage` (AI_DAILY_CALL_LIMIT), clear error messages (429/403/404). Key never logged or returned.
+- `app/ai/decision_agent.py`: runs only after the risk engine approves; strict pydantic-validated JSON
+  (APPROVE/REJECT/WAIT, confidence, reasoning, evidence for/against, invalidation, missing data). Invalid = ERROR.
+  Per-deployment `ai_review`: off / advisory (record) / veto (only APPROVE trades; REJECT -> ai_rejected,
+  WAIT or ERROR -> ai_wait). Stored on `decisions.ai_decision/ai_record`. Cannot change any trade value.
+- `app/ai/assistant.py`: chat with read-only tools (status, account, positions, trades, decisions, analysis,
+  overview, calendar, Lab results, performance, risk settings) + 2 safe actions (pause new trades, emergency stop).
+  No tools exist for trading, releasing the stop, mode changes or risk changes. Slash commands work without AI.
+  Chat stored in `chat_messages` with tools used and actions taken; actions are audited as "assistant (for user)".
+- `app/ai/research.py`: deterministic findings + optional AI summary (no new numbers). `research_reports`.
+- UI: Assistant page (command buttons + quick questions), AI settings card + test, AI review selector per strategy,
+  AI verdict details in the decision journal, Research card on Analytics.
+- Tests: 129 pytest pass (incl. Gemini request shape, thought signature round-trip, call cap, veto/advisory/error,
+  AI not called when risk rejects, AI cannot change trades, assistant has no dangerous tools).
+- NOT verified against the real Gemini API (no network/key in the build sandbox). First real check: Settings ->
+  Test AI connection, then ask the assistant "/status" and one question.
+
+## Phase 6 — OANDA practice broker: DONE (tested against a mock OANDA)
+- `app/execution/oanda_broker.py`: OandaBroker (practice only; refuses environment 'live'). MARKET FOK orders,
+  positionFill OPEN_ONLY, stopLossOnFill/takeProfitOnFill (GTC), tradeClientExtensions.id = client order id
+  `fxai-{deployment}-{bar epoch}`. Before sending and after any unclear result (timeout, 5xx, missing tradeOpened)
+  it looks up `/trades/@{id}`. Positions are created only from OANDA's trade/fill. Errors: BrokerRejected
+  (cancel/400) -> journal `broker_rejected`; BrokerUncertain -> journal `unverified` (reconciliation resolves).
+  close(): PUT /trades/{id}/close, P/L from tradesClosed realizedPL + financing; already-closed -> sync_closed().
+- `app/execution/reconcile.py`: every cycle. Closes locally what OANDA closed (stop/target/elsewhere, with OANDA
+  price and P/L), adopts `fxai-` trades missing locally, flags unknown trades / unit mismatches -> new trades OFF,
+  audit `reconcile.mismatch`, issues shown on the Trading page.
+- Cycle: `make_broker()` from `system_state.broker`; `broker_check()` (summary + USD check + reconcile) feeds
+  the risk engine's new "Broker" check; OANDA positions get time exits only (OANDA holds SL/TP).
+  Account numbers (balance, NAV, unrealised, margin) come from the OANDA summary. Equity snapshots are tagged by broker.
+- `/api/system/broker` switch: only with no open positions, practice env, USD account, and no foreign trades open.
+- Fixed bug: `decisions.outcome` column was too short for new outcomes (migration widens it).
+- Tests: 143 pytest pass (fill from broker, idempotency, cancel, reject, timeout after fill, 5xx after fill,
+  timeout without fill, crash-orphan adoption, broker-side stop, unknown trade, outage, manual close, switch guards).
+- NOT yet verified against the real OANDA practice API (needs the owner's token). First real check: switch to
+  OANDA practice with ONE strategy, tiny risk (0.1%), and watch the first order appear in the OANDA app with
+  the same stop/target, then run a cycle and confirm "Last healthy check" updates.
+
+## WEB APP ON VERCEL (IN PROGRESS) — owner's choices
+- Host EVERYTHING free on Vercel: Next.js frontend project + FastAPI backend project (Python serverless).
+  Database: Neon (free) added via Vercel dashboard Storage -> Neon, linked to the backend project.
+  NOT Render (owner's Render workspace already has 12 free services sharing 750 hours) and NOT Supabase
+  (owner's 2 free active Supabase projects are used).
+- Scheduler: cron-job.org (free) calls POST https://<backend>/api/cron/tick every 5 min with header
+  `Authorization: Bearer <CRON_SECRET>`.
+- Owner "might sell later": Vercel Hobby is personal/non-commercial only -> before selling, move to Vercel Pro
+  or Cloudflare and add multi-user accounts (separate project). Keep code ready for that.
+- Pro features chosen: installable phone app (PWA) with push alerts, and a desktop trading-terminal layout.
+- GitHub repo: madisonjames1960-dot/forex-ai-platform (private). Vercel GitHub integration deploys from it.
+
+### Backend: DONE (152 pytest pass)
+- `app/db/session.py`: NullPool when env VERCEL is set (serverless; use Neon's POOLED connection string).
+- `app/db/migrate.py`: Alembic upgrade at startup under a Postgres advisory lock (AUTO_MIGRATE=true default).
+  Tested on an empty DB (24 tables) and safe to run twice.
+- `run_worker` defaults to False on Vercel. Jobs are pausable: `JobContext.checkpoint()` saves partial
+  results; `JobYield` re-queues without counting an attempt; backtest skips finished strategy x pair units;
+  history sync resumes from stored candles. `worker.run_for(seconds)`.
+- `app/system/cron.py`: `/api/cron/tick` (secret via Bearer, x-cron-secret or ?key=) runs one trading cycle
+  under advisory lock, sends alerts, then works jobs for the rest of a 240 s budget. `/api/jobs/work`
+  (logged-in) works jobs for 50 s; the Lab page should call it every few seconds while a job is queued/running.
+- Push alerts `app/notify/`: VAPID Web Push (pywebpush). Tables push_subscriptions, notification_settings,
+  notification_log (unique key = no duplicate alerts). Alerts: trade opened/closed, loss limit hit,
+  reconciliation mismatch, broker error, emergency stop, AI vetoes (off by default). Endpoints /api/push/config,
+  /subscribe, /unsubscribe, /settings, /test. Generate keys: `python -m app.notify.vapid`.
+- Terminal data: GET /api/market/watchlist (bid/ask/spread, change % vs day open, 48 H1 closes for sparkline,
+  cached 60 s), GET /api/risk/usage (daily/weekly loss, drawdown, open positions vs limits, currency exposure).
+- `pywebpush` is in backend/requirements.txt; backend/.python-version = 3.12.
+
+### Frontend: TODO (nothing done yet for the web-app step)
+1. API calls same-origin: in `lib/api.ts` default API_URL to "" (relative). In next.config.ts add
+   `rewrites: /api/:path* -> ${process.env.API_ORIGIN}/api/:path*` (API_ORIGIN = backend Vercel URL).
+2. PWA: `app/manifest.ts` (name "Forex AI", short_name "Forex AI", start_url /overview, display standalone,
+   theme #0a0a12, background #0a0a12, icons 192/512 + maskable), PNG icons in public/icons (purple "FX" mark),
+   apple-touch-icon, layout metadata appleWebApp + viewport-fit=cover, safe-area padding for the bottom nav.
+   `public/sw.js`: cache app shell + /_next/static (cache-first), network-first for pages, NEVER cache /api;
+   handle `push` (showNotification with title/body/tag, data.url) and `notificationclick` (focus/open url).
+   Register the SW in a client component in the root layout. Install prompt: Android `beforeinstallprompt`
+   button; iOS shows "Share -> Add to Home Screen" (push on iPhone only works after installing, iOS 16.4+).
+3. Settings -> Notifications card: "Turn on alerts on this device" (Notification.requestPermission ->
+   pushManager.subscribe with applicationServerKey from /api/push/config) -> POST /api/push/subscribe;
+   toggles for the 4 alert types (PUT /api/push/settings); "Send test alert"; recent alerts list.
+4. Trading terminal (Overview page): on xl screens a 3-column layout — left watchlist (price, change %,
+   spread, SVG sparkline, click selects pair), centre chart of the selected pair (reuse CandleChart, timeframe
+   buttons), right account card + risk meter bars (/api/risk/usage) + sessions; bottom tabs: open positions /
+   decision journal / upcoming events. On phones keep a stacked layout (watchlist cards, account, risk meter).
+5. Lab page: while any job is queued/running, POST /api/jobs/work every ~5 s (one request at a time).
+6. `next build` + eslint clean; check desktop and 390 px phone screens.
+
+### Deploy: TODO
+1. Push to GitHub. Create Vercel project `forex-ai-api` (root `backend`, framework FastAPI, function timeout
+   300 s) and `forex-ai` (root `frontend`, Next.js, env API_ORIGIN = API project URL).
+2. Owner: Vercel dashboard -> Storage -> Create Neon (free) -> connect to `forex-ai-api` (sets DATABASE_URL;
+   prefer the pooled URL). Owner must never paste secrets in chat.
+3. Env on forex-ai-api: JWT_SECRET (random 48+ chars), OWNER_SETUP_KEY (random; give to owner privately, remove
+   after setup), FRONTEND_ORIGINS (frontend URL), CRON_SECRET (random), VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY,
+   VAPID_SUBJECT=mailto:<owner email>, ENVIRONMENT=production, OANDA_API_TOKEN / OANDA_ACCOUNT_ID /
+   OANDA_ENVIRONMENT=practice, GEMINI_API_KEY, FINANCE_CALENDAR_API_KEY (owner adds his own keys).
+4. Owner: cron-job.org free account -> job every 5 min -> POST https://<api>/api/cron/tick, header
+   Authorization: Bearer <CRON_SECRET>.
+5. Verify live: /api/health, setup page creates owner, login, Settings tests (OANDA, AI, calendar, alerts),
+   install on phone (Add to Home Screen), test alert arrives.
+
+## Later: Phase 7 — Controlled live deployment (only after weeks of clean practice trading)
+1. Live unlock flow on Settings: requires ALL of: OANDA live credentials in env (separate OANDA_LIVE_* vars),
+   owner re-enters password, typed confirmation, at least N practice trades with no reconciliation issues in the
+   last 14 days, risk settings at or below "live starter" limits (e.g. 0.1% risk, 0.5% daily loss), and a
+   successful test order flow. Unlock expires if conditions break.
+2. Live broker = OandaBroker with environment 'live' allowed ONLY through that flow; mode 'live' in system_state.
+3. Automatic shutdown: any reconciliation issue, broker error streak, data staleness, daily loss hit, or runner
+   gap -> emergency stop ON (not just new trades off) + alert (email via Resend).
+4. Live-specific dashboard banner, separate live analytics, and a kill switch that also closes all positions.
+5. Never reachable from chat or AI.

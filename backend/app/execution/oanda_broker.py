@@ -1,0 +1,232 @@
+"""OANDA v20 broker adapter (PRACTICE accounts only until Phase 7).
+
+Rules:
+- Every order carries our client ID (trade clientExtensions.id). Before sending, and after any unclear
+  result (timeout, network error, missing fill), we look the trade up at OANDA by that ID (`/trades/@ID`).
+  So an order is never sent twice, even after a crash or restart.
+- A position is recorded ONLY from OANDA's own fill (orderFillTransaction / the trade OANDA returns).
+  Prices, units and P/L come from the broker, never from our request.
+- Stop-loss and take-profit are attached to the order, so OANDA holds them even if this app is offline.
+- positionFill=OPEN_ONLY: our order can never reduce or close some other position by accident.
+- POST requests are never retried blindly; the state is checked first.
+"""
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models import Position
+from app.execution.broker import Broker
+from app.market_data.adapters.oanda import HOSTS, parse_time
+
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
+
+
+class BrokerError(Exception):
+    """Broker could not be reached or answered unclearly. Safe to show."""
+
+
+class BrokerRejected(BrokerError):
+    """Broker clearly refused the order (nothing was opened)."""
+
+
+class BrokerUncertain(BrokerError):
+    """We cannot tell yet whether the order was filled. Reconciliation will resolve it."""
+
+
+@dataclass
+class AccountSummary:
+    currency: str
+    balance: float
+    nav: float
+    unrealized: float
+    margin_used: float
+    margin_available: float
+    open_trades: int
+
+
+def price_str(instrument: str, price: float) -> str:
+    return f"{price:.3f}" if instrument.endswith("JPY") else f"{price:.5f}"
+
+
+class OandaBroker(Broker):
+    simulated = False
+    name = "oanda_practice"
+
+    def __init__(self, db: Session, token: str, account_id: str, environment: str = "practice",
+                 transport: httpx.BaseTransport | None = None, timeout: float = 10.0):
+        if environment != "practice":
+            raise BrokerError("Only OANDA PRACTICE accounts are allowed until Phase 7 (controlled live deployment).")
+        if not token or not account_id:
+            raise BrokerError("OANDA is not connected. Add OANDA_API_TOKEN and OANDA_ACCOUNT_ID.")
+        self.db, self.account_id = db, account_id
+        self._c = httpx.Client(base_url=HOSTS[environment], timeout=timeout, transport=transport,
+                               headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                                        "Accept-Datetime-Format": "RFC3339"})
+
+    # ---------- low level ----------
+    def _req(self, method: str, path: str, **kw) -> httpx.Response:
+        try:
+            return self._c.request(method, f"/v3/accounts/{self.account_id}{path}", **kw)
+        except httpx.TimeoutException:
+            raise BrokerUncertain("OANDA did not answer in time.")
+        except httpx.HTTPError:
+            raise BrokerUncertain("Could not reach OANDA.")
+
+    @staticmethod
+    def _err(r: httpx.Response) -> str:
+        try:
+            j = r.json()
+        except ValueError:
+            return f"HTTP {r.status_code}"
+        rej = j.get("orderRejectTransaction") or {}
+        return (j.get("errorMessage") or rej.get("rejectReason") or j.get("errorCode") or f"HTTP {r.status_code}")[:300]
+
+    def _get(self, path: str, **kw) -> dict:
+        r = self._req("GET", path, **kw)
+        if r.status_code == 401:
+            raise BrokerError("OANDA rejected the API token.")
+        if r.status_code >= 400:
+            raise BrokerError(f"OANDA error: {self._err(r)}")
+        return r.json()
+
+    # ---------- account ----------
+    def summary(self) -> AccountSummary:
+        a = self._get("/summary").get("account", {})
+        return AccountSummary(a.get("currency", ""), float(a.get("balance", 0)), float(a.get("NAV", 0)),
+                              float(a.get("unrealizedPL", 0)), float(a.get("marginUsed", 0)),
+                              float(a.get("marginAvailable", 0)), int(a.get("openTradeCount", 0)))
+
+    def open_trades(self) -> list[dict]:
+        return self._get("/openTrades").get("trades", [])
+
+    def trade(self, specifier: str) -> dict | None:
+        """Trade by OANDA id or by our client id ('@ID'). None if OANDA does not know it."""
+        r = self._req("GET", f"/trades/{specifier}")
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 400:
+            raise BrokerError(f"OANDA error: {self._err(r)}")
+        return r.json().get("trade")
+
+    # ---------- orders ----------
+    def _position_from_trade(self, t: dict, client_order_id: str, meta: dict, stop: float, target: float | None,
+                             risk_usd: float, quote: dict | None) -> Position:
+        units = int(float(t.get("currentUnits") or t.get("initialUnits")))
+        spread = (quote["ask"] - quote["bid"]) if quote else 0.0
+        pos = Position(client_order_id=client_order_id, simulated=False, broker=self.name, broker_trade_id=str(t["id"]),
+                       strategy=meta["strategy"], version=meta["version"], instrument=t["instrument"],
+                       direction=1 if units > 0 else -1, units=abs(units), entry_price=float(t["price"]), stop=stop,
+                       target=target, risk_usd=round(risk_usd, 2), max_hours=meta.get("max_hours"), entry_spread=spread,
+                       reason=meta.get("reason", ""), status="open", opened_at=parse_time(t["openTime"]),
+                       checked_until=datetime.now(timezone.utc), cost_usd=0)
+        self.db.add(pos)
+        self.db.commit()
+        return pos
+
+    def open(self, *, client_order_id, instrument, direction, units, stop, target, quote, meta, now):
+        if not ID_RE.match(client_order_id):
+            raise BrokerRejected("Invalid client order id.")
+        local = self.db.scalar(select(Position).where(Position.client_order_id == client_order_id))
+        if local:
+            return local  # already recorded: never send again
+        per_unit = abs((quote["ask"] if direction == 1 else quote["bid"]) - stop)
+        from app.risk.engine import usd
+        risk_usd = units * usd(instrument, per_unit, stop)
+        existing = self.trade(f"@{client_order_id}")  # sent before a crash/timeout? adopt it, do not resend
+        if existing:
+            return self._position_from_trade(existing, client_order_id, meta, stop, target, risk_usd, quote)
+
+        order = {"type": "MARKET", "instrument": instrument, "units": str(units * direction), "timeInForce": "FOK",
+                 "positionFill": "OPEN_ONLY",
+                 "stopLossOnFill": {"price": price_str(instrument, stop), "timeInForce": "GTC"},
+                 "clientExtensions": {"id": f"o-{client_order_id}", "tag": "fxai"},
+                 "tradeClientExtensions": {"id": client_order_id, "tag": "fxai",
+                                           "comment": f"{meta['strategy']} v{meta['version']}"[:120]}}
+        if target is not None:
+            order["takeProfitOnFill"] = {"price": price_str(instrument, target), "timeInForce": "GTC"}
+        try:
+            r = self._req("POST", "/orders", json={"order": order})
+        except BrokerUncertain:
+            t = self._lookup_after_doubt(client_order_id)
+            if t:
+                return self._position_from_trade(t, client_order_id, meta, stop, target, risk_usd, quote)
+            raise BrokerUncertain("Order result unknown (no answer and no trade found yet). Reconciliation will check again.")
+        if r.status_code in (400, 404):
+            raise BrokerRejected(f"OANDA rejected the order: {self._err(r)}")
+        if r.status_code == 401:
+            raise BrokerRejected("OANDA rejected the API token.")
+        if r.status_code >= 500:
+            t = self._lookup_after_doubt(client_order_id)
+            if t:
+                return self._position_from_trade(t, client_order_id, meta, stop, target, risk_usd, quote)
+            raise BrokerUncertain(f"OANDA server error {r.status_code}; no trade found. Reconciliation will check again.")
+        body = r.json()
+        if body.get("orderCancelTransaction") and not body.get("orderFillTransaction"):
+            raise BrokerRejected(f"OANDA cancelled the order: {body['orderCancelTransaction'].get('reason', 'unknown reason')}")
+        fill = body.get("orderFillTransaction") or {}
+        opened = fill.get("tradeOpened") or {}
+        if not opened.get("tradeID"):
+            t = self._lookup_after_doubt(client_order_id)
+            if t:
+                return self._position_from_trade(t, client_order_id, meta, stop, target, risk_usd, quote)
+            raise BrokerUncertain("OANDA answered without opening a trade; nothing recorded.")
+        # Confirm against the broker's own record of the trade.
+        t = self.trade(str(opened["tradeID"])) or {"id": opened["tradeID"], "instrument": instrument,
+                                                    "price": opened.get("price") or fill.get("price"),
+                                                    "currentUnits": opened.get("units"), "openTime": fill.get("time")}
+        pos = self._position_from_trade(t, client_order_id, meta, stop, target, risk_usd, quote)
+        hs = fill.get("halfSpreadCost")
+        if hs is not None:
+            pos.cost_usd = round(abs(float(hs)), 2)
+            self.db.commit()
+        return pos
+
+    def _lookup_after_doubt(self, client_order_id: str) -> dict | None:
+        try:
+            return self.trade(f"@{client_order_id}")
+        except BrokerError:
+            return None
+
+    def close(self, pos: Position, price: float | None, reason: str, now: datetime) -> Position:
+        """Close at OANDA; record OANDA's fill price and realised P/L. `price` is ignored (broker decides)."""
+        if pos.status != "open":
+            return pos
+        r = self._req("PUT", f"/trades/{pos.broker_trade_id}/close", json={"units": "ALL"})
+        if r.status_code == 404 or (r.status_code == 400 and "TRADE_DOESNT_EXIST" in r.text):
+            return self.sync_closed(pos)  # already closed at OANDA (stop/target hit)
+        if r.status_code >= 400:
+            raise BrokerError(f"OANDA could not close the trade: {self._err(r)}")
+        fill = r.json().get("orderFillTransaction")
+        if not fill:
+            raise BrokerError("OANDA did not confirm the close. It will be checked again next cycle.")
+        closed = fill.get("tradesClosed") or []
+        pnl = sum(float(c.get("realizedPL", 0)) + float(c.get("financing", 0)) for c in closed) if closed else float(fill.get("pl", 0))
+        self._record_close(pos, float(fill["price"]), pnl, reason, parse_time(fill["time"]) if fill.get("time") else now,
+                           float(fill.get("halfSpreadCost") or 0))
+        return pos
+
+    def sync_closed(self, pos: Position) -> Position:
+        """Record a trade OANDA already closed (stop-loss, take-profit or closed elsewhere)."""
+        t = self.trade(str(pos.broker_trade_id))
+        if t is None or t.get("state") != "CLOSED":
+            raise BrokerError(f"Trade {pos.broker_trade_id} is not open at OANDA but not reported closed either.")
+        price = float(t.get("averageClosePrice") or 0)
+        stop, target = float(pos.stop), None if pos.target is None else float(pos.target)
+        tol = abs(price) * 0.0002
+        reason = ("stop (broker)" if abs(price - stop) <= tol or (price - stop) * pos.direction < 0
+                  else "target (broker)" if target is not None and abs(price - target) <= tol
+                  else "closed at broker")
+        pnl = float(t.get("realizedPL", 0)) + float(t.get("financing", 0))
+        self._record_close(pos, price, pnl, reason, parse_time(t["closeTime"]) if t.get("closeTime") else datetime.now(timezone.utc), 0.0)
+        return pos
+
+    def _record_close(self, pos, price, pnl, reason, when, extra_cost):
+        pos.status, pos.closed_at, pos.exit_price, pos.exit_reason = "closed", when, price, reason
+        pos.pnl_usd = round(pnl, 2)
+        pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
+        pos.cost_usd = round(float(pos.cost_usd) + abs(extra_cost), 2)
+        self.db.commit()

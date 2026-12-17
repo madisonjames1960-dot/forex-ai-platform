@@ -1,0 +1,487 @@
+from datetime import datetime, timezone
+from typing import Literal
+
+import numpy as np
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.auth.deps import get_current_user
+from app.backtest.metrics import session_of
+from app.core.audit import audit
+from app.core.config import get_settings
+from app.db.models import BacktestRun, Decision, EquitySnapshot, Position, StrategyDeployment, User
+from app.db.session import get_db
+from app.execution.broker import PaperBroker
+from app.market_data.instruments import MAJORS
+from app.market_data.sessions import SESSIONS
+from app.strategies.library import STRATEGIES
+from app.trading import state as st
+from app.trading.cycle import _quotes, run_cycle
+
+router = APIRouter(tags=["trading"])
+RUNNER_STALE_SECONDS = 180
+
+
+def _pos(p: Position, quotes: dict | None = None) -> dict:
+    d = {"id": p.id, "simulated": p.simulated, "broker": p.broker, "broker_trade_id": p.broker_trade_id, "strategy": p.strategy, "version": p.version, "instrument": p.instrument,
+         "direction": p.direction, "units": p.units, "entry_price": float(p.entry_price), "stop": float(p.stop),
+         "target": None if p.target is None else float(p.target), "risk_usd": float(p.risk_usd), "reason": p.reason,
+         "status": p.status, "opened_at": p.opened_at.isoformat(),
+         "closed_at": p.closed_at.isoformat() if p.closed_at else None,
+         "exit_price": None if p.exit_price is None else float(p.exit_price), "exit_reason": p.exit_reason,
+         "pnl_usd": None if p.pnl_usd is None else float(p.pnl_usd), "r": None if p.r is None else float(p.r),
+         "mfe_pips": float(p.mfe_pips), "mae_pips": float(p.mae_pips), "cost_usd": float(p.cost_usd)}
+    if quotes is not None and p.status == "open":
+        u = st.unrealised(p, quotes)
+        d["unrealised_usd"] = None if u is None else round(u, 2)
+    return d
+
+
+def _decision(x: Decision) -> dict:
+    return {"id": x.id, "time": x.created_at.isoformat(), "strategy": x.strategy, "instrument": x.instrument,
+            "bar_time": x.bar_time.isoformat(), "direction": x.direction, "outcome": x.outcome, "reason": x.reason,
+            "proposal": x.proposal, "checks": x.checks, "position_id": x.position_id,
+            "ai_decision": x.ai_decision, "ai_record": x.ai_record}
+
+
+def _latest_runs(db: Session) -> dict:
+    rows = db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc())).all()
+    latest = {}
+    for r in rows:
+        latest.setdefault((r.strategy, r.instrument), r)
+    return latest
+
+
+# ---------------- overview ----------------
+
+@router.get("/api/trading/overview")
+def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    now = datetime.now(timezone.utc)
+    quotes, err = _quotes()
+    sysrow = st.system_state(db)
+    summary, broker_live_error = None, None
+    if sysrow.broker == "oanda_practice":
+        from app.execution.oanda_broker import BrokerError
+        from app.trading.cycle import make_broker
+        try:
+            summary = make_broker(db).summary()
+        except BrokerError as e:
+            broker_live_error = str(e)
+    _, info = st.account_state(db, quotes, now, summary)
+    hb = sysrow.runner_heartbeat_at
+    age = (now - hb).total_seconds() if hb else None
+    open_pos = db.scalars(select(Position).where(Position.status == "open").order_by(Position.id.desc())).all()
+    deps = db.scalars(select(StrategyDeployment).order_by(StrategyDeployment.id)).all()
+    return {
+        "account": info, "price_error": err,
+        "controls": {"mode": sysrow.mode, "new_trades_enabled": sysrow.new_trades_enabled, "emergency_stop": sysrow.emergency_stop},
+        "runner": {"last_seen": hb.isoformat() if hb else None, "seconds_ago": None if age is None else round(age),
+                   "running": age is not None and age < RUNNER_STALE_SECONDS, "message": sysrow.runner_message},
+        "open_positions": [_pos(p, quotes) for p in open_pos],
+        "broker": {"name": sysrow.broker, "real_broker": sysrow.broker != "paper",
+                   "last_ok": sysrow.broker_ok_at.isoformat() if sysrow.broker_ok_at else None,
+                   "error": broker_live_error or sysrow.broker_error, "reconcile_issues": sysrow.reconcile_issues or []},
+        "deployments": [{"id": d.id, "strategy": d.strategy, "strategy_name": STRATEGIES[d.strategy].name if d.strategy in STRATEGIES else d.strategy,
+                         "version": d.version, "instrument": d.instrument, "enabled": d.enabled, "params": d.params,
+                         "ai_review": d.ai_review,
+                         "backtest_run_id": d.backtest_run_id,
+                         "last_bar_time": d.last_bar_time.isoformat() if d.last_bar_time else None} for d in deps],
+        "label": ("OANDA PRACTICE account: real demo orders at OANDA, no real money." if sysrow.broker == "oanda_practice"
+                  else "Paper trading: all fills are SIMULATED at live prices. No real money is involved."),
+    }
+
+
+@router.post("/api/trading/cycle")
+def cycle_now(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    out = run_cycle(db)
+    audit(db, user.email, "trading.cycle_manual")
+    return out
+
+
+# ---------------- deployments ----------------
+
+@router.get("/api/trading/eligible")
+def eligible(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    out = []
+    for (key, inst), r in _latest_runs(db).items():
+        s = STRATEGIES.get(key)
+        ok = r.verdict == "promising" and s is not None and s.version == r.version
+        out.append({"strategy": key, "strategy_name": s.name if s else key, "instrument": inst, "run_id": r.id,
+                    "verdict": r.verdict, "version": r.version, "eligible": ok,
+                    "why_not": None if ok else ("Strategy changed since this test; re-run it." if s and s.version != r.version
+                                                 else f"Latest Lab verdict is '{r.verdict}'. Only 'promising' can be paper traded.")})
+    out.sort(key=lambda x: (not x["eligible"], x["strategy"], x["instrument"]))
+    return {"items": out}
+
+
+class DeployIn(BaseModel):
+    strategy: str
+    instrument: str
+
+
+@router.post("/api/trading/deployments", status_code=201)
+def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    inst = body.instrument.upper().replace("/", "_")
+    s = STRATEGIES.get(body.strategy)
+    if s is None or inst not in MAJORS:
+        raise HTTPException(422, "Unknown strategy or pair.")
+    run = _latest_runs(db).get((body.strategy, inst))
+    if run is None or run.verdict != "promising" or run.version != s.version:
+        raise HTTPException(409, "Only strategies whose latest Lab test is 'promising' (same version) can be paper traded.")
+    dep = db.scalar(select(StrategyDeployment).where(StrategyDeployment.strategy == body.strategy,
+                                                     StrategyDeployment.instrument == inst))
+    if dep is None:
+        dep = StrategyDeployment(strategy=body.strategy, instrument=inst, version=s.version, params=run.params,
+                                 backtest_run_id=run.id, enabled=True, enabled_by=user.email)
+        db.add(dep)
+    else:
+        dep.enabled, dep.version, dep.params, dep.backtest_run_id, dep.enabled_by = True, s.version, run.params, run.id, user.email
+    db.commit()
+    audit(db, user.email, "trading.deploy", strategy=body.strategy, instrument=inst, run_id=run.id, params=run.params)
+    return {"id": dep.id, "enabled": True}
+
+
+@router.post("/api/trading/deployments/{dep_id}/disable")
+def undeploy(dep_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    dep = db.get(StrategyDeployment, dep_id)
+    if not dep:
+        raise HTTPException(404, "Not found")
+    dep.enabled = False
+    db.commit()
+    audit(db, user.email, "trading.undeploy", strategy=dep.strategy, instrument=dep.instrument)
+    return {"id": dep.id, "enabled": False}
+
+
+# ---------------- positions ----------------
+
+class CloseIn(BaseModel):
+    confirm: bool = False
+
+
+def _close_at_market(db: Session, positions: list[Position], user: User, reason: str) -> list[dict]:
+    from app.execution.oanda_broker import BrokerError, OandaBroker
+    quotes, err = _quotes()
+    broker = PaperBroker(db, get_settings().paper_slippage_pips)
+    now = datetime.now(timezone.utc)
+    done = []
+    s = get_settings()
+    for p in positions:
+        if p.broker == "oanda_practice":
+            try:
+                OandaBroker(db, s.oanda_api_token, s.oanda_account_id, s.oanda_environment).close(p, None, reason, now)
+            except BrokerError as e:
+                raise HTTPException(502, f"OANDA could not close {p.instrument}: {e}")
+            audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, broker=p.broker,
+                  price=float(p.exit_price) if p.exit_price is not None else None)
+            done.append(_pos(p))
+            continue
+        q = quotes.get(p.instrument)
+        if not q:
+            raise HTTPException(503, f"No live price for {p.instrument}; cannot close safely right now. {err or ''}".strip())
+        slip = broker.slippage_pips * (0.01 if p.instrument.endswith("JPY") else 0.0001)
+        price = (q["bid"] - slip) if p.direction == 1 else (q["ask"] + slip)
+        broker.close(p, price, reason, now)
+        audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, price=price)
+        done.append(_pos(p))
+    return done
+
+
+@router.post("/api/trading/positions/{pos_id}/close")
+def close_one(pos_id: int, body: CloseIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if not body.confirm:
+        raise HTTPException(400, "Confirmation required.")
+    p = db.get(Position, pos_id)
+    if not p or p.status != "open":
+        raise HTTPException(404, "No open position with that id.")
+    return {"closed": _close_at_market(db, [p], user, "manual close")}
+
+
+class CloseAllIn(BaseModel):
+    confirm_text: str
+
+
+@router.post("/api/trading/positions/close-all")
+def close_all(body: CloseAllIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if body.confirm_text.strip().upper() != "CLOSE ALL":
+        raise HTTPException(400, "Type CLOSE ALL to confirm.")
+    ps = db.scalars(select(Position).where(Position.status == "open")).all()
+    return {"closed": _close_at_market(db, ps, user, "manual close all")}
+
+
+@router.get("/api/trading/positions")
+def positions(status: Literal["open", "closed"] = "closed", limit: int = 50, db: Session = Depends(get_db),
+              _: User = Depends(get_current_user)):
+    rows = db.scalars(select(Position).where(Position.status == status).order_by(Position.id.desc())
+                      .limit(min(max(limit, 1), 500))).all()
+    return {"items": [_pos(p) for p in rows]}
+
+
+@router.get("/api/trading/decisions")
+def decisions(limit: int = 50, outcome: Literal["approved", "rejected", "ai_rejected", "ai_wait"] | None = None, db: Session = Depends(get_db),
+              _: User = Depends(get_current_user)):
+    q = select(Decision).order_by(Decision.id.desc()).limit(min(max(limit, 1), 500))
+    if outcome:
+        q = q.where(Decision.outcome == outcome)
+    return {"items": [_decision(x) for x in db.scalars(q).all()]}
+
+
+# ---------------- analytics ----------------
+
+def _group(ps: list[Position], key) -> dict:
+    g = {}
+    for p in ps:
+        g.setdefault(key(p), []).append(p)
+    return {k: {"trades": len(v), "win_rate": round(sum(1 for p in v if float(p.pnl_usd) > 0) / len(v) * 100, 1),
+                "expectancy_r": round(float(np.mean([float(p.r) for p in v])), 3),
+                "net_usd": round(sum(float(p.pnl_usd) for p in v), 2)} for k, v in sorted(g.items())}
+
+
+@router.get("/api/trading/analytics")
+def analytics(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    closed = db.scalars(select(Position).where(Position.status == "closed").order_by(Position.closed_at)).all()
+    snaps = db.scalars(select(EquitySnapshot).order_by(EquitySnapshot.time)).all()
+    step = max(1, len(snaps) // 400)
+    eq = [{"time": int(s.time.timestamp()), "value": float(s.equity)} for s in snaps[::step]]
+    if snaps and (not eq or eq[-1]["time"] != int(snaps[-1].time.timestamp())):
+        eq.append({"time": int(snaps[-1].time.timestamp()), "value": float(snaps[-1].equity)})
+    peak, dd_series, max_dd = 0.0, [], 0.0
+    for p in eq:
+        peak = max(peak, p["value"])
+        dd = (1 - p["value"] / peak) * 100 if peak else 0
+        max_dd = max(max_dd, dd)
+        dd_series.append({"time": p["time"], "value": round(-dd, 3)})
+    n = len(closed)
+    m = {"trades": n}
+    if n:
+        pnl = [float(p.pnl_usd) for p in closed]
+        rs = [float(p.r) for p in closed]
+        wins, losses = [x for x in pnl if x > 0], [-x for x in pnl if x <= 0]
+        streak = best = 0
+        for x in pnl:
+            streak = streak + 1 if x <= 0 else 0
+            best = max(best, streak)
+        m |= {"win_rate": round(len(wins) / n * 100, 1),
+              "profit_factor": round(sum(wins) / sum(losses), 3) if losses and sum(losses) > 0 else None,
+              "expectancy_r": round(float(np.mean(rs)), 3), "net_usd": round(sum(pnl), 2),
+              "avg_win_usd": round(float(np.mean(wins)), 2) if wins else None,
+              "avg_loss_usd": round(-float(np.mean(losses)), 2) if losses else None,
+              "max_consecutive_losses": best, "total_costs_usd": round(sum(float(p.cost_usd) for p in closed), 2),
+              "avg_mfe_pips": round(float(np.mean([float(p.mfe_pips) for p in closed])), 1),
+              "avg_mae_pips": round(float(np.mean([float(p.mae_pips) for p in closed])), 1)}
+    m["max_drawdown_pct"] = round(max_dd, 2)
+    rej = db.scalars(select(Decision).where(Decision.outcome == "rejected").order_by(Decision.id.desc()).limit(500)).all()
+    blockers = {}
+    for x in rej:
+        for c in x.checks:
+            if not c["passed"]:
+                blockers[c["name"]] = blockers.get(c["name"], 0) + 1
+    return {"metrics": m, "equity": eq, "drawdown": dd_series,
+            "by_strategy": _group(closed, lambda p: STRATEGIES[p.strategy].name if p.strategy in STRATEGIES else p.strategy),
+            "by_pair": _group(closed, lambda p: p.instrument.replace("_", "/")),
+            "by_session": _group(closed, lambda p: session_of(p.opened_at.hour)),
+            "by_exit": _group(closed, lambda p: p.exit_reason or "?"),
+            "rejection_reasons": dict(sorted(blockers.items(), key=lambda kv: -kv[1])),
+            "label": "Paper trading results (simulated fills at live prices)."}
+
+
+# ---------------- controls ----------------
+
+class ModeIn(BaseModel):
+    mode: str
+
+
+@router.post("/api/system/mode")
+def set_mode(body: ModeIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if body.mode == "live":
+        raise HTTPException(403, "Live trading is not available. It unlocks only in Phase 7, after broker integration and testing.")
+    if body.mode not in ("analysis_only", "paper"):
+        raise HTTPException(422, "Mode must be analysis_only or paper.")
+    s = st.system_state(db)
+    before = s.mode
+    s.mode = body.mode
+    s.new_trades_enabled = body.mode == "paper" and not s.emergency_stop
+    db.commit()
+    audit(db, user.email, "system.mode", before=before, after=body.mode)
+    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop}
+
+
+class SwitchIn(BaseModel):
+    on: bool
+
+
+@router.post("/api/system/emergency-stop")
+def emergency(body: SwitchIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    s = st.system_state(db)
+    s.emergency_stop = body.on
+    if body.on:
+        s.new_trades_enabled = False  # stays off after release until switched on again on purpose
+    db.commit()
+    audit(db, user.email, "system.emergency_stop", on=body.on)
+    try:
+        from app.notify.service import send
+        send(db, "risk_alerts", f"estop:{body.on}:{datetime.now(timezone.utc):%Y%m%d%H%M%S}",
+             "Emergency stop ON" if body.on else "Emergency stop released",
+             "No new trades will open." if body.on else "New trades stay off until you switch them on.")
+    except Exception:
+        db.rollback()
+    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop}
+
+
+@router.post("/api/system/new-trades")
+def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    s = st.system_state(db)
+    if body.on and s.emergency_stop:
+        raise HTTPException(409, "Release the emergency stop first.")
+    if body.on and s.mode == "analysis_only":
+        raise HTTPException(409, "Switch to paper trading mode first.")
+    s.new_trades_enabled = body.on
+    db.commit()
+    audit(db, user.email, "system.new_trades", on=body.on)
+    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop}
+
+
+class BrokerIn(BaseModel):
+    broker: Literal["paper", "oanda_practice"]
+
+
+@router.post("/api/system/broker")
+def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Switch between simulated fills and the OANDA PRACTICE account. Only with no open positions."""
+    from app.execution.oanda_broker import BrokerError, OandaBroker
+    s = st.system_state(db)
+    if s.broker == body.broker:
+        return {"broker": s.broker}
+    if db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
+        raise HTTPException(409, "Close all open positions before switching broker.")
+    if body.broker == "oanda_practice":
+        cfg = get_settings()
+        if cfg.oanda_environment != "practice":
+            raise HTTPException(403, "OANDA_ENVIRONMENT is 'live'. Only practice accounts are allowed until Phase 7.")
+        try:
+            b = OandaBroker(db, cfg.oanda_api_token, cfg.oanda_account_id, cfg.oanda_environment)
+            summ = b.summary()
+            trades = b.open_trades()
+        except BrokerError as e:
+            raise HTTPException(502, f"Cannot use OANDA practice: {e}")
+        if summ.currency != "USD":
+            raise HTTPException(409, f"Account currency is {summ.currency}; this platform needs a USD practice account.")
+        foreign = [t for t in trades if not (t.get("clientExtensions") or {}).get("id", "").startswith("fxai-")]
+        if foreign:
+            raise HTTPException(409, f"The practice account has {len(foreign)} open trade(s) not made by this platform. Close them in OANDA first.")
+    before = s.broker
+    s.broker, s.reconcile_issues, s.broker_error = body.broker, [], None
+    s.new_trades_enabled = False  # switch new trades on again on purpose after checking the new broker
+    db.commit()
+    audit(db, user.email, "system.broker", before=before, after=body.broker)
+    return {"broker": s.broker, "new_trades_enabled": False}
+
+
+# ---------------- risk settings ----------------
+
+RISK_FIELDS = {  # name: (min, max, direction that is LOOSER)
+    "risk_per_trade_pct": (0.05, 2.0, "up"), "max_daily_loss_pct": (0.2, 5.0, "up"),
+    "max_weekly_loss_pct": (0.5, 10.0, "up"), "max_drawdown_pct": (2.0, 30.0, "up"),
+    "max_open_positions": (1, 10, "up"), "max_positions_per_currency": (1, 5, "up"),
+    "min_reward_risk": (0.5, 5.0, "down"), "min_stop_pips": (1.0, 100.0, "down"), "max_leverage": (1.0, 30.0, "up"),
+}
+SESSION_NAMES = [s[0] for s in SESSIONS]
+
+
+class RiskIn(BaseModel):
+    risk_per_trade_pct: float
+    max_daily_loss_pct: float
+    max_weekly_loss_pct: float
+    max_drawdown_pct: float
+    max_open_positions: int
+    max_positions_per_currency: int
+    min_reward_risk: float
+    min_stop_pips: float
+    max_leverage: float
+    block_when_calendar_unknown: bool
+    allowed_sessions: list[str] = Field(min_length=1)
+
+    @field_validator("allowed_sessions")
+    @classmethod
+    def _sess(cls, v):
+        bad = [x for x in v if x not in SESSION_NAMES]
+        if bad:
+            raise ValueError(f"Unknown sessions: {bad}")
+        return list(dict.fromkeys(v))
+
+
+def _risk_dict(rs) -> dict:
+    d = {k: float(getattr(rs, k)) if k not in ("max_open_positions", "max_positions_per_currency") else int(getattr(rs, k))
+         for k in RISK_FIELDS}
+    return d | {"block_when_calendar_unknown": rs.block_when_calendar_unknown, "allowed_sessions": list(rs.allowed_sessions or []),
+                "updated_at": rs.updated_at.isoformat() if rs.updated_at else None, "updated_by": rs.updated_by}
+
+
+@router.get("/api/risk/settings")
+def get_risk(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return {"settings": _risk_dict(st.risk_settings(db)), "bounds": {k: [a, b] for k, (a, b, _) in RISK_FIELDS.items()},
+            "sessions": SESSION_NAMES}
+
+
+@router.put("/api/risk/settings")
+def put_risk(body: RiskIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    data = body.model_dump()
+    for k, (lo, hi, _) in RISK_FIELDS.items():
+        if not lo <= data[k] <= hi:
+            raise HTTPException(422, f"{k} must be between {lo} and {hi}.")
+    if data["max_daily_loss_pct"] > data["max_weekly_loss_pct"]:
+        raise HTTPException(422, "Daily loss limit cannot be larger than the weekly limit.")
+    if data["risk_per_trade_pct"] > data["max_daily_loss_pct"]:
+        raise HTTPException(422, "Risk per trade cannot be larger than the daily loss limit.")
+    rs = st.risk_settings(db)
+    before = _risk_dict(rs)
+    loosened = [k for k, (_, _, way) in RISK_FIELDS.items()
+                if (way == "up" and data[k] > before[k]) or (way == "down" and data[k] < before[k])]
+    if before["block_when_calendar_unknown"] and not data["block_when_calendar_unknown"]:
+        loosened.append("block_when_calendar_unknown")
+    if set(data["allowed_sessions"]) - set(before["allowed_sessions"]):
+        loosened.append("allowed_sessions")
+    for k, v in data.items():
+        setattr(rs, k, v)
+    rs.updated_by = user.email
+    db.commit()
+    changes = {k: [before[k], data[k]] for k in data if before.get(k) != data[k]}
+    audit(db, user.email, "risk.settings_changed", changes=changes, loosened=loosened)
+    return {"settings": _risk_dict(rs), "loosened": loosened}
+
+
+@router.get("/api/risk/usage")
+def risk_usage(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """How much of each risk limit is used right now (for the risk meter)."""
+    now = datetime.now(timezone.utc)
+    quotes, _err = _quotes()
+    summary = None
+    if st.system_state(db).broker == "oanda_practice":
+        from app.execution.oanda_broker import BrokerError
+        from app.trading.cycle import make_broker
+        try:
+            summary = make_broker(db).summary()
+        except BrokerError:
+            summary = None
+    acct, info = st.account_state(db, quotes, now, summary)
+    lim = st.limits(st.risk_settings(db))
+
+    def meter(name, used, limit, unit):
+        return {"name": name, "used": round(used, 2), "limit": round(limit, 2), "unit": unit,
+                "pct": round(min(100.0, used / limit * 100), 1) if limit else 0.0}
+
+    day_loss = max(0.0, -acct.day_pnl) / acct.day_start_equity * 100 if acct.day_start_equity else 0
+    week_loss = max(0.0, -acct.week_pnl) / acct.week_start_equity * 100 if acct.week_start_equity else 0
+    dd = (1 - acct.equity / acct.peak_equity) * 100 if acct.peak_equity else 0
+    ccy: dict = {}
+    for inst, _d, _n in acct.open_positions:
+        for c in inst.split("_"):
+            ccy[c] = ccy.get(c, 0) + 1
+    return {"meters": [meter("Daily loss", day_loss, lim.max_daily_loss_pct, "%"),
+                       meter("Weekly loss", week_loss, lim.max_weekly_loss_pct, "%"),
+                       meter("Drawdown", max(0.0, dd), lim.max_drawdown_pct, "%"),
+                       meter("Open positions", len(acct.open_positions), lim.max_open_positions, "")],
+            "currency_exposure": [{"currency": c, "positions": n, "limit": lim.max_positions_per_currency}
+                                  for c, n in sorted(ccy.items(), key=lambda kv: -kv[1])],
+            "risk_per_trade_pct": lim.risk_per_trade_pct, "account": info}

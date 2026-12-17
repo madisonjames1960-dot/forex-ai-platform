@@ -1,0 +1,100 @@
+"use client";
+import { useEffect, useState } from "react";
+import { api, ApiError, RiskSettingsT } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+import { Button, ErrorNote, Skeleton } from "./ui";
+
+type Resp = { settings: RiskSettingsT; bounds: Record<string, [number, number]>; sessions: string[] };
+
+const FIELDS: [keyof RiskSettingsT, string, string, number][] = [
+  ["risk_per_trade_pct", "Risk per trade", "% of equity", 0.05],
+  ["max_daily_loss_pct", "Daily loss limit", "% (day starts 17:00 New York)", 0.1],
+  ["max_weekly_loss_pct", "Weekly loss limit", "%", 0.1],
+  ["max_drawdown_pct", "Max drawdown", "% from peak equity", 0.5],
+  ["max_open_positions", "Max open positions", "trades", 1],
+  ["max_positions_per_currency", "Max positions per currency", "e.g. USD", 1],
+  ["min_reward_risk", "Minimum reward:risk", "target vs stop", 0.1],
+  ["min_stop_pips", "Minimum stop", "pips", 1],
+  ["max_leverage", "Max leverage", ":1", 1],
+];
+
+export default function RiskSettingsForm() {
+  const r = usePolling(() => api<Resp>("/api/risk/settings"), 3600000);
+  const [form, setForm] = useState<RiskSettingsT | null>(null);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (r.data && !form) setForm(r.data.settings); // eslint-disable-line react-hooks/set-state-in-effect
+  }, [r.data, form]);
+
+  if (r.error) return <ErrorNote error={r.error} />;
+  if (!r.data || !form) return <Skeleton className="h-64" />;
+  const saved = r.data.settings;
+  const looser = FIELDS.filter(([k]) => {
+    const down = k === "min_reward_risk" || k === "min_stop_pips";
+    return down ? (form[k] as number) < (saved[k] as number) : (form[k] as number) > (saved[k] as number);
+  }).map(([, label]) => label);
+  if (saved.block_when_calendar_unknown && !form.block_when_calendar_unknown) looser.push("News block when calendar unknown");
+
+  const save = async () => {
+    if (looser.length && !window.confirm(`These changes LOOSEN risk limits:\n\n- ${looser.join("\n- ")}\n\nSave anyway? The change is recorded in the activity log.`)) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const body = { ...form };
+      delete body.updated_at;
+      delete body.updated_by;
+      const out = await api<{ settings: RiskSettingsT }>("/api/risk/settings", { method: "PUT", body: JSON.stringify(body) });
+      setForm(out.settings);
+      r.refresh();
+      setMsg({ ok: true, text: "Risk settings saved." });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Save failed" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {FIELDS.map(([k, label, hint, step]) => {
+          const [lo, hi] = r.data!.bounds[k as string] ?? [0, 100];
+          return (
+            <label key={k} className="block text-sm">
+              <span className="text-ink/90">{label}</span>
+              <input type="number" step={step} min={lo} max={hi} value={form[k] as number}
+                onChange={(e) => setForm({ ...form, [k]: Number(e.target.value) })}
+                className="num mt-1 w-full rounded-xl border border-line bg-bg px-3 py-2 outline-none focus:border-accent" />
+              <span className="text-xs text-muted">{hint} · {lo}–{hi}</span>
+            </label>
+          );
+        })}
+      </div>
+      <label className="flex items-start gap-2 text-sm">
+        <input type="checkbox" className="mt-1 accent-accent" checked={form.block_when_calendar_unknown}
+          onChange={(e) => setForm({ ...form, block_when_calendar_unknown: e.target.checked })} />
+        <span>Block new trades when the economic calendar is not connected <span className="block text-xs text-muted">Safer. Turn off only if you accept unknown news risk.</span></span>
+      </label>
+      <div>
+        <p className="mb-1.5 text-sm">Allowed sessions</p>
+        <div className="flex flex-wrap gap-2">
+          {r.data.sessions.map((s) => {
+            const on = form.allowed_sessions.includes(s);
+            return <button key={s} type="button" aria-pressed={on}
+              onClick={() => setForm({ ...form, allowed_sessions: on ? form.allowed_sessions.filter((x) => x !== s) : [...form.allowed_sessions, s] })}
+              className={`rounded-lg border px-3 py-1.5 text-xs ${on ? "border-accent bg-accent/15 text-accent-2" : "border-line text-muted"}`}>{s}</button>;
+          })}
+        </div>
+      </div>
+      {looser.length > 0 && <p className="text-xs text-warn">Loosening: {looser.join(", ")}</p>}
+      {msg && <p className={`text-sm ${msg.ok ? "text-up" : "text-down"}`}>{msg.text}</p>}
+      <div className="flex items-center gap-3">
+        <Button onClick={save} disabled={busy}>{busy ? "Saving..." : "Save risk settings"}</Button>
+        {saved.updated_by && <span className="text-xs text-muted">Last changed by {saved.updated_by}{saved.updated_at ? ` on ${new Date(saved.updated_at).toLocaleString()}` : ""}</span>}
+      </div>
+      <p className="text-xs text-muted">The risk engine checks every trade against these limits and sizes it itself. Nothing else in the platform, including the AI in Phase 5, can change these values.</p>
+    </div>
+  );
+}

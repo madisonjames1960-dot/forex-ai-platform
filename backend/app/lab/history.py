@@ -1,0 +1,73 @@
+"""Historical candle download and coverage."""
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.db.models import Candle
+from app.market_data import service as market
+
+PAGE = 5000
+
+
+def coverage(db: Session) -> list[dict]:
+    rows = db.execute(
+        select(Candle.instrument, Candle.granularity, func.min(Candle.time), func.max(Candle.time), func.count(),
+               func.count(Candle.spread))
+        .group_by(Candle.instrument, Candle.granularity).order_by(Candle.instrument, Candle.granularity)).all()
+    return [{"instrument": r[0], "timeframe": r[1], "first": r[2].isoformat(), "last": r[3].isoformat(),
+             "candles": r[4], "with_spread": r[5]} for r in rows]
+
+
+def sync(ctx, db: Session, instruments: list[str], timeframe: str, years: float) -> dict:
+    """Download history for each pair, resuming from what is already stored."""
+    adapter = market.get_adapter()
+    end = datetime.now(timezone.utc)
+    want_start = end - timedelta(days=365 * years)
+    total = len(instruments)
+    summary = dict(ctx.partial.get("saved", {})) if hasattr(ctx, "partial") else {}
+    for n, inst in enumerate(instruments):
+        first, last, with_spread = db.execute(
+            select(func.min(Candle.time), func.max(Candle.time), func.count(Candle.spread))
+            .where(Candle.instrument == inst, Candle.granularity == timeframe)).one()
+        # Resume only when stored history already reaches back far enough and has spreads.
+        start = last if first and with_spread and first <= want_start + timedelta(days=7) else want_start
+        include_first, cursor, saved = True, start, int(summary.get(inst, 0))
+        while cursor < end:
+            bars = adapter.get_candles_page(inst, timeframe, cursor, PAGE, include_first)
+            bars = [b for b in bars if b.complete]
+            if not bars:
+                break
+            market.store_bars(db, inst, timeframe, bars, adapter.name)
+            saved += len(bars)
+            if bars[-1].time <= cursor:
+                break
+            cursor, include_first = bars[-1].time, False
+            done = (cursor - want_start) / (end - want_start)
+            ctx.progress((n + min(done, 1.0)) / total, f"{inst.replace('_', '/')}: {saved} candles saved")
+            if len(bars) < PAGE - 1:
+                break
+            if hasattr(ctx, "checkpoint"):  # serverless: pause between pages if the slice is nearly over
+                summary[inst] = saved
+                ctx.checkpoint({"saved": summary}, min_seconds=15)
+        summary[inst] = saved
+        ctx.progress((n + 1) / total, f"{inst.replace('_', '/')} done")
+    return {"saved": summary, "timeframe": timeframe, "years": years}
+
+
+def load_frame(db: Session, instrument: str, timeframe: str, start: datetime | None = None, end: datetime | None = None):
+    import pandas as pd
+    q = select(Candle.time, Candle.open, Candle.high, Candle.low, Candle.close, Candle.spread).where(
+        Candle.instrument == instrument, Candle.granularity == timeframe, Candle.complete.is_(True))
+    if start:
+        q = q.where(Candle.time >= start)
+    if end:
+        q = q.where(Candle.time < end)
+    rows = db.execute(q.order_by(Candle.time)).all()
+    df = pd.DataFrame(rows, columns=["time", "open", "high", "low", "close", "spread"])
+    if df.empty:
+        return df
+    df = df.set_index(pd.DatetimeIndex(pd.to_datetime(df["time"], utc=True))).drop(columns="time")
+    for c in ("open", "high", "low", "close", "spread"):
+        df[c] = df[c].astype(float)
+    return df

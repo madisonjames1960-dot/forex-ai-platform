@@ -1,0 +1,98 @@
+"""App settings, loaded from environment variables (or a .env file in development)."""
+import os
+from functools import lru_cache
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: str = "development"  # development | staging | production
+    database_url: str = Field(..., description="PostgreSQL URL, e.g. postgresql+psycopg://user:pass@host/db")
+
+    # Auth
+    jwt_secret: str = Field(..., min_length=32)
+    jwt_expiry_hours: int = 12
+    # Needed once, to create the single owner account. Remove it from the host after setup.
+    owner_setup_key: str = ""
+
+    # CORS: comma-separated list of allowed frontend origins
+    frontend_origins: str = "http://localhost:3000"
+
+    # Market data provider (OANDA v20). Empty = not connected; the app says so, it never invents data.
+    oanda_api_token: str = ""
+    oanda_account_id: str = ""
+    oanda_environment: str = "practice"  # practice | live
+
+    # Economic calendar (Finance Calendar, Free Developer plan: 10 calls/day, 100/month, today..+6 days)
+    finance_calendar_api_key: str = ""
+    calendar_refresh_hours: float = 20.0
+    calendar_daily_limit: int = 10
+    calendar_monthly_limit: int = 95  # stay a little under the provider's 100
+    calendar_retry_minutes: int = 60  # wait after a failed refresh so errors don't burn the free budget
+
+    # Trading-condition checks (Phase 2 analysis; the risk engine in Phase 4 enforces its own limits)
+    event_block_minutes: int = 30
+    analysis_cache_seconds: float = 60.0
+
+    # AI (Google Gemini). Key stays on the server; it is never sent to the browser or written to logs.
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.1-flash-lite"
+    ai_daily_call_limit: int = 200  # our own cap, below the free tier, so the platform never runs into quota errors
+    ai_timeout_seconds: float = 40.0
+
+    # Web Push (phone alerts). Generate once with: python -m app.notify.vapid
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:owner@example.com"
+
+    # Paper trading: slippage added to every simulated fill (pips)
+    paper_slippage_pips: float = 0.5
+
+    # Run the background job worker as a thread inside the API (only for an always-on server).
+    # On Vercel (serverless) this is off: jobs run in short slices from /api/cron/tick and /api/jobs/work.
+    run_worker: bool = Field(default_factory=lambda: not bool(os.environ.get("VERCEL")))
+    # Secret the scheduler (cron-job.org) sends to /api/cron/tick. Empty = tick endpoint disabled.
+    cron_secret: str = ""
+    # Apply database migrations automatically at startup (safe: uses a Postgres advisory lock).
+    auto_migrate: bool = True
+
+    # Data quality
+    price_stale_seconds: int = 30
+    price_cache_seconds: float = 2.0
+
+    # Login protection
+    login_max_failures: int = 5
+    login_lockout_minutes: int = 15
+
+    @field_validator("database_url")
+    @classmethod
+    def _normalise_db_url(cls, v: str) -> str:
+        # Neon/Render give postgres:// or postgresql:// URLs; SQLAlchemy needs the psycopg driver name.
+        if v.startswith("postgres://"):
+            v = "postgresql://" + v[len("postgres://"):]
+        if v.startswith("postgresql://"):
+            v = "postgresql+psycopg://" + v[len("postgresql://"):]
+        return v
+
+    @field_validator("oanda_environment")
+    @classmethod
+    def _check_env(cls, v: str) -> str:
+        if v not in ("practice", "live"):
+            raise ValueError("OANDA_ENVIRONMENT must be 'practice' or 'live'")
+        return v
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.frontend_origins.split(",") if o.strip()]
+
+    @property
+    def oanda_configured(self) -> bool:
+        return bool(self.oanda_api_token and self.oanda_account_id)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

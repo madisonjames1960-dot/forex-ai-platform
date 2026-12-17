@@ -1,0 +1,262 @@
+"use client";
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { CONTROLS_EVENT } from "@/components/Controls";
+import { VerdictBadge } from "@/components/lab";
+import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
+import { api, ApiError, decimals, DecisionRow, Eligible, PositionRow, TradingOverview } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+
+const usd = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const tone = (x: number | null | undefined) => (x === null || x === undefined || x === 0 ? "" : x > 0 ? "text-up" : "text-down");
+
+function Stat({ label, value, cls = "" }: { label: string; value: string; cls?: string }) {
+  return <div className="rounded-xl border border-line bg-panel p-3"><p className="text-xs text-muted">{label}</p><p className={`num mt-1 text-lg font-semibold ${cls}`}>{value}</p></div>;
+}
+
+export default function TradingPage() {
+  const ov = usePolling(() => api<TradingOverview>("/api/trading/overview"), 5000);
+  const decisions = usePolling(() => api<{ items: DecisionRow[] }>("/api/trading/decisions?limit=30"), 15000);
+  const closed = usePolling(() => api<{ items: PositionRow[] }>("/api/trading/positions?status=closed&limit=30"), 15000);
+  const eligible = usePolling(() => api<{ items: Eligible[] }>("/api/trading/eligible"), 60000);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [openDecision, setOpenDecision] = useState<number | null>(null);
+  const d = ov.data;
+  const refreshOverview = ov.refresh;
+  useEffect(() => {
+    window.addEventListener(CONTROLS_EVENT, refreshOverview);
+    return () => window.removeEventListener(CONTROLS_EVENT, refreshOverview);
+  }, [refreshOverview]);
+
+  const act = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await fn();
+      setMsg({ ok: true, text: ok });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Request failed" });
+    } finally {
+      setBusy(false);
+      ov.refresh(); decisions.refresh(); closed.refresh(); eligible.refresh();
+      window.dispatchEvent(new Event(CONTROLS_EVENT));
+    }
+  };
+  const post = (path: string, body: object = {}) => api(path, { method: "POST", body: JSON.stringify(body) });
+
+  const setMode = (mode: "paper" | "analysis_only") => {
+    const text = mode === "paper"
+      ? "Start paper trading? Enabled strategies will open SIMULATED trades at live prices when the risk engine approves them. No real money is used."
+      : "Stop paper trading? No new simulated trades will open. Open simulated positions are still managed until they close.";
+    if (window.confirm(text)) act(() => post("/api/system/mode", { mode }), mode === "paper" ? "Paper trading is on." : "Back to analysis only.");
+  };
+  const closeOne = (p: PositionRow) => {
+    if (window.confirm(`Close ${p.direction === 1 ? "buy" : "sell"} ${p.instrument.replace("_", "/")} at the current price?`))
+      act(() => post(`/api/trading/positions/${p.id}/close`, { confirm: true }), "Position closed.");
+  };
+  const closeAll = () => {
+    const t = window.prompt("This closes ALL open simulated positions at the current price. Type CLOSE ALL to confirm.");
+    if (t !== null) act(() => post("/api/trading/positions/close-all", { confirm_text: t }), "All positions closed.");
+  };
+
+  if (ov.error && !d) return <ErrorNote error={ov.error} />;
+  if (!d) return <Skeleton className="h-96" />;
+  const a = d.account;
+  const deployedKeys = new Set(d.deployments.filter((x) => x.enabled).map((x) => `${x.strategy}:${x.instrument}`));
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">{d.broker.real_broker ? "Practice Trading (OANDA)" : "Paper Trading"}</h1>
+          <p className="text-sm text-muted">{d.label}</p>
+        </div>
+        <div className="flex gap-2">
+          {d.controls.mode === "paper"
+            ? <Button variant="ghost" disabled={busy} onClick={() => setMode("analysis_only")}>{d.broker.real_broker ? "Stop practice trading" : "Stop paper trading"}</Button>
+            : <Button disabled={busy} onClick={() => setMode("paper")}>{d.broker.real_broker ? "Start practice trading" : "Start paper trading"}</Button>}
+          {d.controls.mode === "paper" && !d.controls.new_trades_enabled && !d.controls.emergency_stop &&
+            <Button variant="ghost" disabled={busy} onClick={() => act(() => post("/api/system/new-trades", { on: true }), "New trades are on.")}>Allow new trades</Button>}
+        </div>
+      </div>
+
+      {msg && <p className={`rounded-xl border p-3 text-sm ${msg.ok ? "border-up/30 bg-up/10 text-up" : "border-down/30 bg-down/10 text-down"}`}>{msg.text}</p>}
+      {d.broker.reconcile_issues.length > 0 && (
+        <div className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">
+          <p className="font-medium">Broker and platform records do not match. New trades were switched off.</p>
+          <ul className="mt-1 list-disc pl-5">{d.broker.reconcile_issues.map((i) => <li key={i}>{i}</li>)}</ul>
+          <p className="mt-1 text-xs text-ink/80">Check the trades in your OANDA practice account, fix the cause, then switch new trades back on.</p>
+        </div>
+      )}
+      {d.broker.real_broker && d.broker.error && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">OANDA problem: {d.broker.error} New trades are blocked until the connection is healthy.</p>}
+      {d.controls.emergency_stop && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">Emergency stop is ON. No new trades will open.</p>}
+
+      <div className={`rounded-xl border p-3 text-sm ${d.runner.running ? "border-up/30 bg-up/10" : "border-warn/30 bg-warn/10"}`}>
+        <p className={d.runner.running ? "text-up" : "text-warn"}>
+          {d.runner.running ? `Runner active (last cycle ${d.runner.seconds_ago}s ago).`
+            : d.runner.last_seen ? `Runner not seen for ${Math.round((d.runner.seconds_ago ?? 0) / 60)} min. Trades are not being managed.` : "Runner has not started yet."}
+        </p>
+        {!d.runner.running && <p className="mt-1 text-xs text-ink/80">Start it on your PC: in the backend folder run <code>python -m app.trading.runner</code> (see README). Or run one cycle now to test.</p>}
+        {d.runner.message && d.runner.message !== "OK" && <p className="mt-1 text-xs text-muted">Last note: {d.runner.message}</p>}
+        <button disabled={busy} onClick={() => act(() => post("/api/trading/cycle"), "Cycle finished.")} className="mt-2 text-xs text-accent-2 underline disabled:opacity-50">Run one cycle now</button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Stat label={a.simulated ? "Balance (simulated)" : "Balance (OANDA practice)"} value={usd(a.balance)} />
+        <Stat label="Equity" value={usd(a.equity)} />
+        <Stat label="Open P/L" value={usd(a.unrealised)} cls={tone(a.unrealised)} />
+        <Stat label="Today" value={usd(a.today_pnl)} cls={tone(a.today_pnl)} />
+        <Stat label="This week" value={usd(a.week_pnl)} cls={tone(a.week_pnl)} />
+        <Stat label="Drawdown" value={`${a.drawdown_pct.toFixed(2)}%`} cls={a.drawdown_pct > 0 ? "text-warn" : ""} />
+        <Stat label="Margin used" value={usd(a.margin_used)} />
+        <Stat label="Open positions" value={String(a.open_positions)} />
+      </div>
+      {a.prices_missing_for.length > 0 && <p className="text-xs text-warn">No live price for {a.prices_missing_for.join(", ")}; their open P/L is not included.</p>}
+
+      <Card title="Broker">
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          {(["paper", "oanda_practice"] as const).map((b) => (
+            <button key={b} disabled={busy || d.broker.name === b} aria-pressed={d.broker.name === b}
+              onClick={() => {
+                const t = b === "oanda_practice"
+                  ? "Use your OANDA PRACTICE account? Approved trades will be sent to OANDA as real demo orders (no real money). Only allowed with no open positions. New trades stay off until you switch them on."
+                  : "Go back to simulated fills inside the platform? Only allowed with no open positions.";
+                if (window.confirm(t)) act(() => post("/api/system/broker", { broker: b }), b === "oanda_practice" ? "Now using the OANDA practice account." : "Now using simulated fills.");
+              }}
+              className={`rounded-xl border px-4 py-2 text-left ${d.broker.name === b ? "border-accent bg-accent/15" : "border-line hover:bg-white/5"}`}>
+              <span className="block font-medium">{b === "paper" ? "Simulated (paper)" : "OANDA practice"}</span>
+              <span className="block text-xs text-muted">{b === "paper" ? "Fills simulated at live prices" : "Real demo orders, broker-held stops"}</span>
+            </button>
+          ))}
+          {d.broker.real_broker && <span className="text-xs text-muted">Last healthy check: {d.broker.last_ok ? new Date(d.broker.last_ok).toLocaleTimeString() : "never"}. Reconciled every cycle.</span>}
+        </div>
+        <p className="mt-2 text-xs text-muted">Live (real money) accounts are not possible in this version.</p>
+      </Card>
+
+      <Card title="Open positions" right={d.open_positions.length > 0 && <button onClick={closeAll} disabled={busy} className="text-xs text-down underline">Close all</button>}>
+        {d.open_positions.length === 0 ? <p className="text-sm text-muted">No open positions.</p> : (
+          <div className="-mx-4 overflow-x-auto sm:mx-0">
+            <table className="w-full min-w-[720px] text-sm">
+              <thead><tr className="border-b border-line text-left text-xs text-muted">
+                <th className="px-4 py-1.5 font-medium sm:pl-0">Pair</th><th className="px-2 font-medium">Strategy</th><th className="px-2 text-right font-medium">Units</th>
+                <th className="px-2 text-right font-medium">Entry</th><th className="px-2 text-right font-medium">Stop</th><th className="px-2 text-right font-medium">Target</th>
+                <th className="px-2 text-right font-medium">Open P/L</th><th className="px-4 sm:pr-0"></th></tr></thead>
+              <tbody>
+                {d.open_positions.map((p) => {
+                  const dp = decimals(p.instrument);
+                  return (
+                    <tr key={p.id} className="border-b border-line/60 last:border-0">
+                      <td className="px-4 py-2 sm:pl-0"><span className={p.direction === 1 ? "text-up" : "text-down"}>{p.direction === 1 ? "Buy" : "Sell"}</span> {p.instrument.replace("_", "/")} {p.simulated ? <Badge>SIM</Badge> : <Badge tone="accent">OANDA #{p.broker_trade_id}</Badge>}</td>
+                      <td className="px-2 text-xs text-muted">{p.strategy}</td>
+                      <td className="num px-2 text-right">{p.units.toLocaleString()}</td>
+                      <td className="num px-2 text-right">{p.entry_price.toFixed(dp)}</td>
+                      <td className="num px-2 text-right text-down">{p.stop.toFixed(dp)}</td>
+                      <td className="num px-2 text-right text-up">{p.target?.toFixed(dp) ?? "–"}</td>
+                      <td className={`num px-2 text-right ${tone(p.unrealised_usd)}`}>{usd(p.unrealised_usd)}</td>
+                      <td className="px-4 text-right sm:pr-0"><button disabled={busy} onClick={() => closeOne(p)} className="text-xs text-muted underline hover:text-ink">Close</button></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Strategies for paper trading">
+        <p className="mb-3 text-sm text-muted">Only strategy and pair combinations whose latest Lab verdict is <span className="text-up">Promising</span> can be switched on.</p>
+        {eligible.data?.items.length === 0 && <p className="text-sm text-muted">No Lab results yet. <Link href="/lab" className="text-accent-2 underline">Run a test in the Strategy Lab</Link>.</p>}
+        <ul className="divide-y divide-line/60">
+          {eligible.data?.items.map((e) => {
+            const key = `${e.strategy}:${e.instrument}`;
+            const dep = d.deployments.find((x) => `${x.strategy}:${x.instrument}` === key);
+            const on = deployedKeys.has(key);
+            return (
+              <li key={key} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+                <span className="min-w-40">{e.strategy_name}</span><span className="text-muted">{e.instrument.replace("_", "/")}</span>
+                <VerdictBadge v={e.verdict} />
+                <Link href={`/lab/runs/${e.run_id}`} className="text-xs text-accent-2 hover:underline">report</Link>
+                {on && dep && (
+                  <label className="flex items-center gap-1 text-xs text-muted">AI review
+                    <select value={dep.ai_review} disabled={busy} aria-label="AI review mode"
+                      onChange={(ev) => act(() => post(`/api/trading/deployments/${dep.id}/ai-review`, { ai_review: ev.target.value }), `AI review set to ${ev.target.value}.`)}
+                      className="rounded-md border border-line bg-bg px-1.5 py-1 text-xs text-ink">
+                      <option value="off">off</option><option value="advisory">advisory (record only)</option><option value="veto">veto (can block)</option>
+                    </select>
+                  </label>
+                )}
+                <span className="ml-auto">
+                  {on && dep ? <Button variant="ghost" disabled={busy} onClick={() => act(() => post(`/api/trading/deployments/${dep.id}/disable`), "Strategy switched off.")}>Switch off</Button>
+                    : e.eligible ? <Button disabled={busy} onClick={() => act(() => post("/api/trading/deployments", { strategy: e.strategy, instrument: e.instrument }), "Strategy switched on for paper trading.")}>Switch on</Button>
+                    : <span className="text-xs text-muted">{e.why_not}</span>}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </Card>
+
+      <Card title="Decision journal" right={<span className="text-xs text-muted">every signal, approved or rejected</span>}>
+        {decisions.data?.items.length === 0 && <p className="text-sm text-muted">No decisions yet. They appear when an enabled strategy gives a signal.</p>}
+        <ul className="divide-y divide-line/60">
+          {decisions.data?.items.map((x) => (
+            <li key={x.id} className="py-2 text-sm">
+              <button className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => setOpenDecision(openDecision === x.id ? null : x.id)} aria-expanded={openDecision === x.id}>
+                <Badge tone={x.outcome === "approved" ? "up" : x.outcome === "ai_wait" || x.outcome === "unverified" ? "warn" : "down"}>{({ approved: "approved", rejected: "risk rejected", ai_rejected: "AI rejected", ai_wait: "AI wait", broker_rejected: "broker rejected", unverified: "not confirmed" } as Record<string, string>)[x.outcome]}</Badge>
+                {x.ai_decision && <Badge tone="accent">AI: {x.ai_decision}</Badge>}
+                <span className={x.direction === 1 ? "text-up" : "text-down"}>{x.direction === 1 ? "Buy" : "Sell"}</span>
+                <span>{x.instrument.replace("_", "/")}</span><span className="text-xs text-muted">{x.strategy}</span>
+                <span className="ml-auto text-xs text-muted">{new Date(x.time).toLocaleString()}</span>
+              </button>
+              <p className="mt-1 text-xs text-muted">{x.reason}</p>
+              {openDecision === x.id && x.ai_record && (
+                <div className="mt-2 rounded-lg border border-accent/30 bg-accent/5 p-2.5 text-xs">
+                  <p className="font-medium text-accent-2">AI review{x.ai_record.confidence !== undefined ? ` · confidence ${Math.round(x.ai_record.confidence * 100)}%` : ""}</p>
+                  {x.ai_record.error ? <p className="mt-1 text-warn">{x.ai_record.error}</p> : <>
+                    <p className="mt-1 text-ink/90">{x.ai_record.reasoning}</p>
+                    {x.ai_record.evidence_for?.length ? <p className="mt-1 text-up/90">For: {x.ai_record.evidence_for.join("; ")}</p> : null}
+                    {x.ai_record.evidence_against?.length ? <p className="mt-1 text-down">Against: {x.ai_record.evidence_against.join("; ")}</p> : null}
+                    {x.ai_record.invalidation && <p className="mt-1 text-muted">Invalidation: {x.ai_record.invalidation}</p>}
+                    {x.ai_record.missing_data?.length ? <p className="mt-1 text-muted">Missing data: {x.ai_record.missing_data.join("; ")}</p> : null}
+                  </>}
+                </div>
+              )}
+              {openDecision === x.id && (
+                <ul className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                  {x.checks.map((c) => <li key={c.name} className={c.passed ? "text-up/90" : "text-down"}>{c.passed ? "✓" : "✕"} {c.name}: <span className="text-muted">{c.detail}</span></li>)}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Card>
+
+      <Card title="Closed trades" right={<Link href="/analytics" className="text-xs text-accent-2 hover:underline">Analytics</Link>}>
+        {closed.data?.items.length === 0 && <p className="text-sm text-muted">No closed trades yet.</p>}
+        {closed.data && closed.data.items.length > 0 && (
+          <div className="-mx-4 overflow-x-auto sm:mx-0">
+            <table className="w-full min-w-[680px] text-sm">
+              <thead><tr className="border-b border-line text-left text-xs text-muted">
+                <th className="px-4 py-1.5 font-medium sm:pl-0">Closed</th><th className="px-2 font-medium">Pair</th><th className="px-2 font-medium">Strategy</th>
+                <th className="px-2 font-medium">Exit</th><th className="px-2 text-right font-medium">MFE/MAE</th><th className="px-2 text-right font-medium">R</th><th className="px-4 text-right font-medium sm:pr-0">P/L</th></tr></thead>
+              <tbody>
+                {closed.data.items.map((p) => (
+                  <tr key={p.id} className="border-b border-line/60 last:border-0">
+                    <td className="px-4 py-1.5 text-xs sm:pl-0">{p.closed_at && new Date(p.closed_at).toLocaleString()}</td>
+                    <td className="px-2"><span className={p.direction === 1 ? "text-up" : "text-down"}>{p.direction === 1 ? "Buy" : "Sell"}</span> {p.instrument.replace("_", "/")}</td>
+                    <td className="px-2 text-xs text-muted">{p.strategy}</td>
+                    <td className="px-2 text-xs text-muted">{p.exit_reason}</td>
+                    <td className="num px-2 text-right text-xs text-muted">{p.mfe_pips}/{p.mae_pips}p</td>
+                    <td className={`num px-2 text-right ${tone(p.r)}`}>{p.r?.toFixed(2)}</td>
+                    <td className={`num px-4 text-right sm:pr-0 ${tone(p.pnl_usd)}`}>{usd(p.pnl_usd)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}

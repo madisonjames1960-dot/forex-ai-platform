@@ -1,0 +1,86 @@
+"""Each risk rule is tested on its own: a good trade passes, and breaking one rule rejects it with that reason."""
+from dataclasses import replace
+
+import pytest
+
+from app.risk.engine import AccountState, Controls, Limits, MarketState, Proposal, Quote, evaluate
+
+LIM = Limits(block_when_calendar_unknown=True)
+CTL = Controls("paper", True, False)
+MKT = MarketState(True, frozenset({"London"}), True)
+ACCT = AccountState(10000, 10000, 10000, 0, 10000, 0, 10000)
+Q = Quote(1.10000, 1.10010, False, True)
+BUY = Proposal("EUR_USD", 1, 1.09810, 1.10410, "test")  # 20-pip stop, 40-pip target
+
+
+def failed(res):
+    return {c["name"] for c in res.failed}
+
+
+def test_good_trade_approved_and_sized_by_engine():
+    r = evaluate(BUY, Q, ACCT, LIM, CTL, MKT)
+    assert r.approved, r.summary()
+    assert r.entry == 1.10010  # buys at the ask
+    # 0.5% of 10,000 = $50; stop 0.0020 per unit -> 25,000 units
+    assert r.units in (24999, 25000) and r.risk_usd <= 50.0 + 1e-9  # rounded down, never over the limit
+
+
+@pytest.mark.parametrize("change, rule", [
+    (dict(ctl=Controls("paper", True, True)), "Emergency stop"),
+    (dict(ctl=Controls("analysis_only", True, False)), "Mode"),
+    (dict(ctl=Controls("paper", False, False)), "New trades"),
+    (dict(mkt=MarketState(False, frozenset(), True)), "Market hours"),
+    (dict(q=Quote(1.1, 1.1001, True, True)), "Live price"),
+    (dict(q=None), "Live price"),
+    (dict(q=Quote(1.1000, 1.1005, False, True)), "Spread"),
+    (dict(mkt=MarketState(True, frozenset({"London"}), True, ("US CPI",))), "News"),
+    (dict(mkt=MarketState(True, frozenset({"London"}), False)), "News"),
+    (dict(mkt=MarketState(True, frozenset({"Sydney"}), True), lim=replace(LIM, allowed_sessions=("London",))), "Session"),
+    (dict(acct=replace(ACCT, day_pnl=-100)), "Daily loss"),
+    (dict(acct=replace(ACCT, week_pnl=-300)), "Weekly loss"),
+    (dict(acct=replace(ACCT, equity=9150, peak_equity=10000)), "Drawdown"),
+    (dict(acct=replace(ACCT, open_positions=(("GBP_USD", 1, 1), ("USD_JPY", 1, 1), ("AUD_USD", 1, 1)))), "Open positions"),
+    (dict(acct=replace(ACCT, open_positions=(("EUR_USD", -1, 1),))), "One per pair"),
+    (dict(acct=replace(ACCT, open_positions=(("GBP_USD", 1, 1), ("AUD_USD", 1, 1)))), "USD exposure"),
+    (dict(p=replace(BUY, stop=1.10100)), "Stop side"),
+    (dict(p=replace(BUY, stop=1.09990, target=1.10100)), "Stop distance"),
+    (dict(p=replace(BUY, target=None)), "Target"),
+    (dict(p=replace(BUY, target=1.10100)), "Reward:risk"),
+])
+def test_each_rule_rejects(change, rule):
+    args = dict(p=BUY, q=Q, acct=ACCT, lim=LIM, ctl=CTL, mkt=MKT) | change
+    r = evaluate(args["p"], args["q"], args["acct"], args["lim"], args["ctl"], args["mkt"])
+    assert not r.approved and r.units == 0
+    assert rule in failed(r), r.summary()
+
+
+def test_calendar_unknown_allowed_only_by_setting():
+    mkt = MarketState(True, frozenset({"London"}), False)
+    assert evaluate(BUY, Q, ACCT, replace(LIM, block_when_calendar_unknown=False), CTL, mkt).approved
+
+
+def test_sell_uses_bid_and_usd_jpy_sizing():
+    q = Quote(150.000, 150.012, False, True)
+    p = Proposal("USD_JPY", -1, 150.300, 149.400, "t")  # 30-pip stop from bid 150.000
+    r = evaluate(p, q, ACCT, LIM, CTL, MKT)
+    assert r.approved and r.entry == 150.000
+    # $50 risk / (0.30 JPY per unit -> 0.30/150.3 USD) = 25,050 units
+    assert r.units in (25049, 25050) and r.risk_usd <= 50.0 + 1e-9
+
+
+def test_leverage_caps_size():
+    tight = replace(BUY, stop=1.09960, target=1.10200)  # 5-pip stop -> 100,000 units wanted
+    r = evaluate(tight, Q, ACCT, replace(LIM, max_leverage=5), CTL, MKT)
+    assert r.approved and r.units * 1.1001 <= 50_000 + 1
+
+
+def test_existing_exposure_reduces_free_margin():
+    acct = replace(ACCT, open_positions=(("GBP_JPY", 1, 99_000),))
+    r = evaluate(BUY, Q, acct, LIM, CTL, MKT)  # only $1,000 of the $100,000 margin left
+    assert r.approved and r.units <= 1000 / 1.1001
+
+
+def test_every_check_reported_even_when_approved():
+    r = evaluate(BUY, Q, ACCT, LIM, CTL, MKT)
+    names = {c["name"] for c in r.checks}
+    assert {"Emergency stop", "Daily loss", "Drawdown", "Spread", "News", "Reward:risk", "Margin"} <= names

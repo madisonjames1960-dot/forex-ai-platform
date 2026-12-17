@@ -1,0 +1,180 @@
+// Small API client. The backend URL comes from NEXT_PUBLIC_API_URL.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/$/, "");
+const TOKEN_KEY = "fxai_token";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public code?: string) {
+    super(message);
+  }
+}
+
+export const token = {
+  get: () => (typeof window === "undefined" ? null : window.localStorage.getItem(TOKEN_KEY)),
+  set: (t: string) => window.localStorage.setItem(TOKEN_KEY, t),
+  clear: () => window.localStorage.removeItem(TOKEN_KEY),
+};
+
+function messageFrom(detail: unknown, fallback: string): { msg: string; code?: string } {
+  if (typeof detail === "string") return { msg: detail };
+  if (detail && typeof detail === "object") {
+    const d = detail as { message?: string; error?: string };
+    if (d.message) return { msg: d.message, code: d.error };
+  }
+  if (Array.isArray(detail) && detail[0]?.msg) return { msg: String(detail[0].msg) };
+  return { msg: fallback };
+}
+
+export async function api<T>(path: string, init: RequestInit = {}, timeoutMs = 70000): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const t = token.get();
+  if (t) headers.Authorization = `Bearer ${t}`;
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, { ...init, headers: { ...headers, ...(init.headers as object) }, signal: controller.signal });
+  } catch {
+    throw new ApiError(0, "Cannot reach the server. It may be waking up or offline. Try again in a moment.");
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 401 && !path.startsWith("/api/auth/login")) {
+    token.clear();
+    if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) window.location.href = "/login";
+  }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    /* empty body */
+  }
+  if (!res.ok) {
+    const { msg, code } = messageFrom((body as { detail?: unknown })?.detail, `Request failed (${res.status})`);
+    throw new ApiError(res.status, msg, code);
+  }
+  return body as T;
+}
+
+// Types shared across pages
+export type Price = {
+  instrument: string; name: string; bid: number; ask: number; mid: number; spread_pips: number;
+  time: string; tradeable: boolean; age_seconds: number; market_open: boolean; stale: boolean; valid: boolean;
+};
+export type PricesResponse = { source: string; server_time: string; prices: Price[]; missing: string[] };
+export type Session = { name: string; active: boolean; local_time: string; hours: string };
+export type SessionsResponse = { market_open: boolean; sessions: Session[]; utc_time: string };
+export type SystemStatus = {
+  environment: string; phase: { current: number; name: string; next: string }; mode: string;
+  new_trades_enabled: boolean; emergency_stop: boolean; live_trading_available: boolean;
+  data_provider: { name: string; configured: boolean; environment: string }; database: string;
+  economic_calendar: { name: string; configured: boolean };
+  ai: { provider: string; configured: boolean; model: string };
+};
+export type CandleBar = { time: number; open: number; high: number; low: number; close: number; volume: number; complete: boolean };
+export type Quality = { ok: boolean; total: number; duplicates_removed: number; bad_bars_removed: number;
+  gaps: string[]; gap_count: number; out_of_order_fixed: boolean; last_bar_complete: boolean };
+export type CandlesResponse = { instrument: string; granularity: string; source: string; live: boolean;
+  warning: string | null; candles: CandleBar[]; quality: Quality | null };
+
+export function decimals(instrument: string) {
+  return instrument.endsWith("JPY") ? 3 : 5;
+}
+
+// ---- Phase 2: analysis, scanner, calendar ----
+export type Zone = { low: number; high: number; mid: number; touches: number };
+export type TfAnalysis = {
+  ok: boolean; reason?: string; bars: number; close?: number; bias?: "bullish" | "bearish" | "neutral";
+  structure?: { trend: string; highs: string | null; lows: string | null; last_swing_high: number | null; last_swing_low: number | null };
+  break_of_structure?: string | null;
+  regime?: { regime: string; adx: number | null; direction: string | null };
+  rsi?: number; macd_hist?: number; macd_cross?: string | null; atr_pips?: number;
+  volatility?: { state: string; percentile: number | null };
+  ema?: { ema20: number; ema50: number; ema200: number };
+  zones?: Zone[]; support?: Zone | null; resistance?: Zone | null;
+  data?: { live: boolean; source: string; quality_ok: boolean | null; warning: string | null };
+};
+export type Check = { name: string; status: "pass" | "warn" | "fail"; detail: string };
+export type Conditions = { status: "suitable" | "caution" | "stand_aside"; checks: Check[] };
+export type Candidate = { setup: string; direction: "buy" | "sell"; timeframe: string; evidence: string[]; against: string[];
+  invalidation: number; invalidation_note: string; risk_pips: number; status: string };
+export type EventRisk = { known: boolean; blocking: CalEvent[]; next: CalEvent | null };
+export type CalEvent = { title: string; currency: string; country?: string; time: string; impact?: string; all_day?: boolean; minutes_away: number };
+export type PairAnalysis = { instrument: string; timeframes: Record<"D" | "H4" | "H1", TfAnalysis>; alignment: string;
+  summary: string; conditions: Conditions; candidates: Candidate[]; events: EventRisk; disclaimer: string; generated_at: string };
+export type ScanRow = { instrument: string; alignment: string; summary: string; biases: Record<"D" | "H4" | "H1", string | null>;
+  regime_h4: string | null; volatility_h1: string | null; conditions: Conditions; candidates: Candidate[] };
+export type ScanResponse = { generated_at: string; pairs: ScanRow[]; disclaimer: string; calendar_connected: boolean };
+export type CalendarResponse = { configured: boolean; refresh: { refreshed: boolean; reason?: string; message?: string; events?: number; skipped?: number; truncated?: boolean };
+  usage: { calls_today: number; daily_limit: number; calls_this_month: number; monthly_limit: number; last_success_at: string | null; last_error: string | null };
+  events: CalEvent[]; server_time: string };
+
+// ---- Phase 3: Strategy Lab ----
+export type StrategyInfo = { key: string; name: string; version: string; description: string; timeframe: string;
+  default_params: Record<string, number>; grid: Record<string, number[]> };
+export type Coverage = { instrument: string; timeframe: string; first: string; last: string; candles: number; with_spread: number };
+export type Job = { id: number; kind: "history_sync" | "backtest"; params: Record<string, unknown>; status: "queued" | "running" | "done" | "failed" | "cancelled";
+  progress: number; message: string | null; error: string | null; attempts: number; created_at: string; finished_at: string | null;
+  result?: { runs?: RunRow[]; notes?: string[]; label?: string; saved?: Record<string, number> } | null };
+export type RunRow = { run_id: number; strategy: string; strategy_name: string; instrument: string; verdict: Verdict;
+  oos_trades: number; oos_expectancy_r: number | null; oos_profit_factor: number | null; wf_expectancy_r: number | null };
+export type Verdict = "promising" | "weak" | "rejected" | "insufficient_trades";
+export type Group = Record<string, { trades: number; win_rate: number | null; expectancy_r: number | null }>;
+export type Metrics = { trades: number; win_rate: number | null; profit_factor: number | null; expectancy_r: number | null;
+  avg_win_r?: number | null; avg_loss_r?: number | null; net_profit_usd?: number; net_return_pct: number | null; max_drawdown_pct: number | null;
+  sharpe: number | null; max_consecutive_wins?: number; max_consecutive_losses?: number; avg_bars_held?: number; total_costs_usd?: number;
+  exit_reasons?: Record<string, number>; by_session?: Group; by_year?: Group; by_direction?: Group };
+export type LabTrade = { direction: number; entry_time: string; exit_time: string; entry: number; exit: number; stop: number;
+  target: number | null; units: number; pnl_usd: number; r: number; exit_reason: string; bars: number; cost_usd: number; reason: string };
+export type RunDetail = { id: number; job_id: number; strategy: string; strategy_name: string; description: string; version: string;
+  instrument: string; timeframe: string; period_start: string; period_end: string; params: Record<string, number>;
+  costs: Record<string, number>; verdict: Verdict; created_at: string; label: string;
+  summary: { verdict: Verdict; reasons: string[]; chosen_params: Record<string, number>; bars: number; split_time: string;
+    in_sample: Metrics; out_of_sample: Metrics;
+    walk_forward: { trades: number; expectancy_r: number | null; win_rate: number | null; efficiency: number | null;
+      windows: { start: string; end: string; params: Record<string, number>; train_expectancy_r: number | null; test_trades: number;
+        test_expectancy_r: number | null; test_profit_factor: number | null }[] };
+    stability: { oos_profitable_share: number | null; is_profitable_share: number; settings_tested: number };
+    cost_stress: { expectancy_r: number | null; profit_factor: number | null; spread_multiplier: number; slippage_pips: number };
+    equity_full: { time: number; value: number }[]; equity_oos: { time: number; value: number }[];
+    oos_trades: LabTrade[]; skipped_signals_oos: number } };
+
+// ---- Phase 4: risk + paper trading ----
+export type ControlsState = { mode: "analysis_only" | "paper" | "live"; new_trades_enabled: boolean; emergency_stop: boolean };
+export type PaperAccountInfo = { balance: number; equity: number; unrealised: number; realised_today: number; today_pnl: number;
+  week_pnl: number; peak_equity: number; drawdown_pct: number; margin_used: number; open_positions: number;
+  starting_balance: number; prices_missing_for: string[]; simulated: boolean; broker?: string; margin_available?: number | null };
+export type PositionRow = { id: number; simulated: boolean; broker: string; broker_trade_id: string | null; strategy: string; version: string; instrument: string; direction: number;
+  units: number; entry_price: number; stop: number; target: number | null; risk_usd: number; reason: string; status: "open" | "closed";
+  opened_at: string; closed_at: string | null; exit_price: number | null; exit_reason: string | null; pnl_usd: number | null;
+  r: number | null; mfe_pips: number; mae_pips: number; cost_usd: number; unrealised_usd?: number | null };
+export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
+  ai_review: "off" | "advisory" | "veto";
+  params: Record<string, number>; backtest_run_id: number; last_bar_time: string | null };
+export type TradingOverview = { account: PaperAccountInfo; price_error: string | null; controls: ControlsState;
+  runner: { last_seen: string | null; seconds_ago: number | null; running: boolean; message: string | null };
+  open_positions: PositionRow[]; deployments: Deployment[]; label: string;
+  broker: { name: "paper" | "oanda_practice"; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
+export type RiskCheck = { name: string; passed: boolean; detail: string };
+export type DecisionRow = { id: number; time: string; strategy: string; instrument: string; bar_time: string; direction: number;
+  outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
+  position_id: number | null; ai_decision: string | null; ai_record: AIRecord | null };
+export type Eligible = { strategy: string; strategy_name: string; instrument: string; run_id: number; verdict: Verdict; version: string;
+  eligible: boolean; why_not: string | null };
+export type RiskSettingsT = { risk_per_trade_pct: number; max_daily_loss_pct: number; max_weekly_loss_pct: number; max_drawdown_pct: number;
+  max_open_positions: number; max_positions_per_currency: number; min_reward_risk: number; min_stop_pips: number; max_leverage: number;
+  block_when_calendar_unknown: boolean; allowed_sessions: string[]; updated_at?: string | null; updated_by?: string | null };
+export type GroupUsd = Record<string, { trades: number; win_rate: number; expectancy_r: number; net_usd: number }>;
+export type Analytics = { metrics: { trades: number; win_rate?: number; profit_factor?: number | null; expectancy_r?: number; net_usd?: number;
+  avg_win_usd?: number | null; avg_loss_usd?: number | null; max_consecutive_losses?: number; total_costs_usd?: number;
+  avg_mfe_pips?: number; avg_mae_pips?: number; max_drawdown_pct: number };
+  equity: { time: number; value: number }[]; drawdown: { time: number; value: number }[];
+  by_strategy: GroupUsd; by_pair: GroupUsd; by_session: GroupUsd; by_exit: GroupUsd; rejection_reasons: Record<string, number>; label: string };
+
+// ---- Phase 5: AI ----
+export type ChatMsg = { id: number; role: "user" | "assistant"; content: string; tools_used: string[]; actions: string[]; source: "ai" | "command"; time: string };
+export type AIStatus = { configured: boolean; provider: string; model: string;
+  usage_today: { calls: number; limit: number; input_tokens: number; output_tokens: number; errors: number; last_error: string | null } };
+export type Finding = { type: "info" | "warning" | "suggestion"; title: string; detail: string };
+export type ResearchReportT = { id: number; findings: Finding[]; summary: string | null; time: string };
+export type AIRecord = { decision?: string; confidence?: number; reasoning?: string; evidence_for?: string[]; evidence_against?: string[];
+  invalidation?: string; missing_data?: string[]; error?: string; model?: string };

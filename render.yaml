@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: forex-ai-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: ENVIRONMENT
+        value: staging
+      - key: DATABASE_URL
+        sync: false   # your Neon connection string
+      - key: JWT_SECRET
+        generateValue: true
+      - key: OWNER_SETUP_KEY
+        sync: false   # any long secret; remove after creating your account
+      - key: FRONTEND_ORIGINS
+        sync: false   # your Vercel URL, e.g. https://forex-ai.vercel.app
+      - key: OANDA_API_TOKEN
+        sync: false
+      - key: OANDA_ACCOUNT_ID
+        sync: false
+      - key: OANDA_ENVIRONMENT
+        value: practice
+      - key: GEMINI_API_KEY
+        sync: false   # free key from Google AI Studio
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: AI_DAILY_CALL_LIMIT
+        value: "200"
+      - key: FINANCE_CALENDAR_API_KEY
+        sync: false   # free developer key from financecalendar.com/api

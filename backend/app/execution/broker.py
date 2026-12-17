@@ -1,0 +1,70 @@
+"""Broker interface and the paper (simulated) broker.
+
+The live broker adapter (Phase 6) implements the same interface. Rules for every broker:
+- An order carries a client_order_id. Sending the same id twice returns the first result: no duplicates.
+- A position only exists once the broker confirms it (paper: once the row is committed).
+"""
+from abc import ABC, abstractmethod
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.db.models import PaperAccount, Position
+from app.market_data.instruments import pip_size
+from app.risk.engine import usd
+
+
+class Broker(ABC):
+    simulated: bool
+
+    @abstractmethod
+    def open(self, *, client_order_id: str, instrument: str, direction: int, units: int, stop: float,
+             target: float | None, quote: dict, meta: dict, now: datetime) -> Position: ...
+
+    @abstractmethod
+    def close(self, pos: Position, price: float, reason: str, now: datetime) -> Position: ...
+
+
+class PaperBroker(Broker):
+    """Fills at the live ask (buys) or bid (sells) plus slippage. Every fill is labelled simulated."""
+    simulated = True
+
+    def __init__(self, db: Session, slippage_pips: float = 0.5):
+        self.db, self.slippage_pips = db, slippage_pips
+
+    def open(self, *, client_order_id, instrument, direction, units, stop, target, quote, meta, now):
+        existing = self.db.scalar(select(Position).where(Position.client_order_id == client_order_id))
+        if existing:
+            return existing  # idempotent: the same order is never filled twice
+        slip = self.slippage_pips * pip_size(instrument)
+        price = (quote["ask"] + slip) if direction == 1 else (quote["bid"] - slip)
+        spread = quote["ask"] - quote["bid"]
+        per_unit = usd(instrument, abs(price - stop), stop)
+        pos = Position(client_order_id=client_order_id, simulated=True, strategy=meta["strategy"], version=meta["version"],
+                       instrument=instrument, direction=direction, units=units, entry_price=price, stop=stop, target=target,
+                       risk_usd=round(units * per_unit, 2), max_hours=meta.get("max_hours"), entry_spread=spread,
+                       reason=meta.get("reason", ""), status="open", opened_at=now, checked_until=now,
+                       cost_usd=round(usd(instrument, (spread / 2 + slip) * units, price), 2))
+        self.db.add(pos)
+        try:
+            self.db.commit()
+        except IntegrityError:  # another process filled the same client_order_id first
+            self.db.rollback()
+            return self.db.scalar(select(Position).where(Position.client_order_id == client_order_id))
+        return pos
+
+    def close(self, pos, price, reason, now):
+        if pos.status != "open":
+            return pos
+        pnl = usd(pos.instrument, (price - float(pos.entry_price)) * pos.direction * pos.units, price)
+        pos.status, pos.closed_at, pos.exit_price, pos.exit_reason = "closed", now, price, reason
+        pos.pnl_usd = round(pnl, 2)
+        pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
+        exit_cost = usd(pos.instrument, (float(pos.entry_spread) / 2 + self.slippage_pips * pip_size(pos.instrument)) * pos.units, price)
+        pos.cost_usd = round(float(pos.cost_usd) + exit_cost, 2)
+        acct = self.db.get(PaperAccount, 1)
+        acct.balance = round(float(acct.balance) + pnl, 2)
+        self.db.commit()
+        return pos

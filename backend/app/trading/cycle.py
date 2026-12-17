@@ -1,0 +1,295 @@
+"""One paper-trading cycle. Safe to run as often as you like and safe after a restart:
+all state lives in the database, each hourly bar is processed once per strategy (last_bar_time),
+and each order has a unique client_order_id.
+
+1. Manage open positions: check stop/target on 5-minute candles since the last check and on the live price.
+2. For every enabled strategy deployment, on each newly closed 1-hour bar: signal -> risk engine -> paper broker.
+3. Record every decision, take an equity snapshot, write a heartbeat.
+"""
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.analysis.indicators import bars_to_frame
+from app.calendar import service as calendar
+from app.core.config import get_settings
+from app.db.models import Decision, EquitySnapshot, Position, StrategyDeployment
+from app.execution.broker import PaperBroker
+from app.execution.oanda_broker import BrokerError, BrokerRejected, BrokerUncertain, OandaBroker
+from app.market_data import service as market
+from app.market_data.base import ProviderError
+from app.market_data.instruments import pip_size
+from app.market_data.sessions import session_status
+from app.risk.engine import MarketState, Proposal, Quote, evaluate
+from app.strategies.library import STRATEGIES
+from app.trading import state as st
+
+log = logging.getLogger("trading")
+M5 = timedelta(minutes=5)
+
+
+def _quotes() -> tuple[dict, str | None]:
+    try:
+        return {p["instrument"]: p for p in market.get_prices()["prices"]}, None
+    except ProviderError as e:
+        return {}, str(e)
+
+
+def make_broker(db: Session):
+    """The broker chosen in system_state. OANDA = practice account only (live refused until Phase 7)."""
+    s = get_settings()
+    if st.system_state(db).broker == "oanda_practice":
+        return OandaBroker(db, s.oanda_api_token, s.oanda_account_id, s.oanda_environment)
+    return PaperBroker(db, s.paper_slippage_pips)
+
+
+def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str, list[str]]:
+    """For OANDA: read the account and reconcile. Any failure -> broker not OK -> no new trades."""
+    if not isinstance(broker, OandaBroker):
+        return None, True, "", []
+    from app.execution.reconcile import reconcile
+    sysrow = st.system_state(db)
+    try:
+        summary = broker.summary()
+        if summary.currency != "USD":
+            raise BrokerError(f"Account currency is {summary.currency}; this platform needs a USD account.")
+        rec = reconcile(db, broker)
+    except BrokerError as e:
+        sysrow.broker_error = str(e)
+        db.commit()
+        return None, False, f"OANDA problem: {e}", [f"Broker: {e}"]
+    sysrow.broker_ok_at, sysrow.broker_error = now, None
+    db.commit()
+    notes = [f"Reconciliation: {i}" for i in rec["issues"]]
+    if rec["adopted"]:
+        notes.append(f"Reconciliation adopted {rec['adopted']} trade(s) confirmed at OANDA.")
+    if rec["closed"]:
+        notes.append(f"{rec['closed']} trade(s) closed at OANDA were recorded.")
+    return summary, True, "OANDA practice connected and reconciled.", notes
+
+
+def manage_broker_positions(db: Session, broker, now: datetime) -> list[str]:
+    """OANDA holds stops and targets itself; here we only apply time exits."""
+    notes = []
+    if not isinstance(broker, OandaBroker):
+        return notes
+    for pos in db.scalars(select(Position).where(Position.status == "open", Position.broker == broker.name)).all():
+        if pos.max_hours and now - pos.opened_at >= timedelta(hours=pos.max_hours):
+            try:
+                broker.close(pos, None, "time", now)
+            except BrokerError as e:
+                notes.append(f"Time exit for {pos.instrument} failed: {e}")
+    return notes
+
+
+def manage_positions(db: Session, broker: PaperBroker, quotes: dict, now: datetime) -> list[str]:
+    notes = []
+    for pos in db.scalars(select(Position).where(Position.status == "open", Position.broker == "paper")).all():
+        q = quotes.get(pos.instrument)
+        if not q or q.get("stale"):
+            notes.append(f"{pos.instrument}: no fresh price, position held without checks this cycle.")
+            continue
+        d, pip = pos.direction, pip_size(pos.instrument)
+        half = (q["ask"] - q["bid"]) / 2
+        slip = broker.slippage_pips * pip
+        stop, target, entry = float(pos.stop), (None if pos.target is None else float(pos.target)), float(pos.entry_price)
+        closed = False
+        try:
+            bars = market.get_adapter().get_candles(pos.instrument, "M5", 100)
+        except ProviderError:
+            bars = []
+        # Only full 5-minute bars that started after the position opened (no pre-entry prices).
+        for b in [b for b in bars if b.complete and b.time >= pos.checked_until]:
+            lo, hi, op = b.low - d * half, b.high - d * half, b.open - d * half  # prices we could exit at
+            fav, adv = ((hi - entry) if d == 1 else (entry - lo)) / pip, ((entry - lo) if d == 1 else (hi - entry)) / pip
+            pos.mfe_pips, pos.mae_pips = max(float(pos.mfe_pips), round(fav, 1)), max(float(pos.mae_pips), round(adv, 1))
+            gap_stop = op <= stop if d == 1 else op >= stop
+            hit_stop = lo <= stop if d == 1 else hi >= stop
+            hit_tgt = target is not None and (hi >= target if d == 1 else lo <= target)
+            pos.checked_until = b.time + M5
+            if gap_stop:
+                broker.close(pos, op - d * slip, "stop (gap)", b.time + M5)
+            elif hit_stop:  # stop first if a bar touched both
+                broker.close(pos, stop - d * slip, "stop", b.time + M5)
+            elif hit_tgt:
+                broker.close(pos, target, "target", b.time + M5)
+            else:
+                continue
+            closed = True
+            break
+        if closed:
+            continue
+        px = q["bid"] if d == 1 else q["ask"]  # live exit price
+        if (d == 1 and px <= stop) or (d == -1 and px >= stop):
+            broker.close(pos, px - d * slip, "stop", now)
+        elif target is not None and ((d == 1 and px >= target) or (d == -1 and px <= target)):
+            broker.close(pos, target, "target", now)
+        elif pos.max_hours and now - pos.opened_at >= timedelta(hours=pos.max_hours):
+            broker.close(pos, px - d * slip, "time", now)
+        else:
+            db.commit()
+    return notes
+
+
+def _record(db, dep, bar_time, sig, outcome, reason, proposal, checks, position_id=None, ai_decision=None, ai_record=None):
+    db.add(Decision(strategy=dep.strategy, instrument=dep.instrument, bar_time=bar_time, direction=sig.direction,
+                    outcome=outcome, reason=reason, proposal=proposal, checks=checks, position_id=position_id,
+                    ai_decision=ai_decision, ai_record=ai_record))
+    db.commit()
+
+
+def _ai_review(db, dep, sig, proposal, result, quotes, now, ev) -> tuple[str, dict]:
+    """Ask the AI agent about a trade the risk engine already approved. It can only veto or delay."""
+    from app.ai import decision_agent, llm
+    from app.analysis import conditions
+    from app.analysis.service import analyse_instrument
+    from app.db.models import BacktestRun
+    if not llm.configured():
+        return "ERROR", {"error": "AI not connected (GEMINI_API_KEY missing)."}
+    try:
+        analysis = analyse_instrument(db, dep.instrument)
+        analysis["conditions"] = conditions.evaluate(dep.instrument, quotes.get(dep.instrument), analysis, ev, now)
+    except ProviderError:
+        analysis = None
+    run = db.get(BacktestRun, dep.backtest_run_id)
+    lab = None
+    if run:
+        oos, wf = run.summary.get("out_of_sample", {}), run.summary.get("walk_forward", {})
+        lab = {"verdict": run.verdict, "unseen_trades": oos.get("trades"), "unseen_expectancy_r": oos.get("expectancy_r"),
+               "unseen_profit_factor": oos.get("profit_factor"), "walk_forward_expectancy_r": wf.get("expectancy_r"),
+               "label": "historical simulation"}
+    _, info = st.account_state(db, quotes, now)
+    opens = [{"instrument": p.instrument, "direction": "buy" if p.direction == 1 else "sell", "strategy": p.strategy}
+             for p in db.scalars(select(Position).where(Position.status == "open")).all()]
+    ctx = decision_agent.build_context(
+        {"strategy": dep.strategy, "instrument": dep.instrument, "direction": "buy" if sig.direction == 1 else "sell",
+         "reason": sig.reason, "entry_ref": proposal["entry_ref"], "stop": sig.stop, "target": sig.target},
+        analysis, {"approved": True, "units": result.units, "risk_usd": result.risk_usd}, info, ev, lab, opens)
+    return decision_agent.review(db, ctx)
+
+
+def process_deployments(db: Session, broker, quotes: dict, now: datetime, summary=None,
+                        broker_ok: bool = True, broker_note: str = "") -> list[str]:
+    notes = []
+    system = st.system_state(db)
+    if system.mode != "paper":
+        return notes
+    lim = st.limits(st.risk_settings(db))
+    sess = session_status(now)
+    for dep in db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all():
+        strat = STRATEGIES.get(dep.strategy)
+        if strat is None or strat.version != dep.version:
+            notes.append(f"{dep.strategy} {dep.instrument}: strategy version changed; re-validate before trading.")
+            continue
+        try:
+            res = market.get_candles(db, dep.instrument, "H1", 300)
+        except ProviderError as e:
+            notes.append(f"{dep.instrument}: {e}")
+            continue
+        if not res["live"]:
+            notes.append(f"{dep.instrument}: candles not live; no new signals.")
+            continue
+        df = bars_to_frame(res["candles"])
+        df = df[df["complete"]]
+        if len(df) < strat.warmup + 1:
+            notes.append(f"{dep.instrument}: not enough candles.")
+            continue
+        bar_time = df.index[-1].to_pydatetime()
+        if dep.last_bar_time is not None and bar_time <= dep.last_bar_time:
+            continue  # this bar was already handled (also after a restart)
+        dep.last_bar_time = bar_time
+        db.commit()
+        arrays = strat.prepare(df, dep.params)
+        sig = strat.signal(len(df) - 1, arrays, dep.params)
+        if sig is None:
+            continue
+        q = quotes.get(dep.instrument)
+        quote = Quote(q["bid"], q["ask"], q["stale"], q["tradeable"]) if q else None
+        acct_state, _ = st.account_state(db, quotes, now, summary)
+        ev = calendar.event_risk(db, dep.instrument.split("_"), now)
+        mkt = MarketState(sess["market_open"], frozenset(s["name"] for s in sess["sessions"] if s["active"]),
+                          ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]))
+        prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy)
+        result = evaluate(prop, quote, acct_state, lim, st.controls(st.system_state(db), broker_ok, broker_note), mkt)
+        proposal = {"stop": sig.stop, "target": sig.target, "reason": sig.reason, "max_bars": sig.max_bars,
+                    "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd}
+        if not result.approved:
+            _record(db, dep, bar_time, sig, "rejected", result.summary(), proposal, result.checks)
+            continue
+        ai_dec, ai_rec = None, None
+        if dep.ai_review in ("advisory", "veto"):
+            ai_dec, ai_rec = _ai_review(db, dep, sig, proposal, result, quotes, now, ev)
+            if dep.ai_review == "veto" and ai_dec != "APPROVE":
+                why = ai_rec.get("reasoning") or ai_rec.get("error") or ""
+                outcome = "ai_rejected" if ai_dec == "REJECT" else "ai_wait"
+                label = {"REJECT": "AI rejected", "WAIT": "AI said wait", "ERROR": "AI unavailable, so no trade (veto mode)"}[ai_dec]
+                _record(db, dep, bar_time, sig, outcome, f"Risk engine approved; {label}. {why}".strip(), proposal,
+                        result.checks, None, ai_dec, ai_rec)
+                continue
+        if isinstance(broker, OandaBroker):  # short id, letters/digits/dash only, stable per bar
+            coid = f"fxai-{dep.id}-{int(bar_time.timestamp())}"
+        else:
+            coid = f"paper:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
+        note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
+        meta = {"strategy": dep.strategy, "version": dep.version, "reason": sig.reason, "max_hours": sig.max_bars}
+        try:
+            pos = broker.open(client_order_id=coid, instrument=dep.instrument, direction=sig.direction, units=result.units,
+                              stop=sig.stop, target=sig.target, quote=q, now=now, meta=meta)
+        except BrokerRejected as e:
+            _record(db, dep, bar_time, sig, "broker_rejected", f"Risk engine approved; {e}{note}", proposal, result.checks,
+                    None, ai_dec, ai_rec)
+            continue
+        except BrokerUncertain as e:
+            _record(db, dep, bar_time, sig, "unverified", f"Risk engine approved; order not confirmed: {e}{note}", proposal,
+                    result.checks, None, ai_dec, ai_rec)
+            notes.append(f"{dep.instrument}: order not confirmed yet; reconciliation will check.")
+            continue
+        except BrokerError as e:
+            _record(db, dep, bar_time, sig, "broker_rejected", f"Risk engine approved; broker error: {e}{note}", proposal,
+                    result.checks, None, ai_dec, ai_rec)
+            continue
+        fill_note = " Filled (simulated)." if pos.simulated else f" Filled at OANDA practice: trade {pos.broker_trade_id} at {float(pos.entry_price)}."
+        _record(db, dep, bar_time, sig, "approved", result.summary() + fill_note + note, proposal,
+                result.checks, pos.id, ai_dec, ai_rec)
+    return notes
+
+
+def snapshot(db: Session, quotes: dict, now: datetime, force: bool = False, summary=None) -> dict:
+    _, info = st.account_state(db, quotes, now, summary)
+    broker = st.system_state(db).broker
+    if broker != "paper" and summary is None:
+        return info  # no trustworthy broker numbers this cycle: do not store a snapshot
+    last = db.scalar(select(EquitySnapshot).where(EquitySnapshot.broker == broker).order_by(EquitySnapshot.time.desc()).limit(1))
+    if force or last is None or now - last.time >= timedelta(minutes=5):
+        db.add(EquitySnapshot(time=now, balance=info["balance"], equity=info["equity"], open_positions=info["open_positions"],
+                              broker=broker))
+        db.commit()
+    return info
+
+
+def run_cycle(db: Session, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    quotes, err = _quotes()
+    notes = [f"Prices unavailable: {err}"] if err else []
+    calendar.refresh(db, now)
+    paper = PaperBroker(db, get_settings().paper_slippage_pips)
+    notes += manage_positions(db, paper, quotes, now)  # leftover simulated positions are always managed
+    try:
+        broker = make_broker(db)
+    except BrokerError as e:
+        broker, summary, ok, bnote = None, None, False, f"Broker: {e}"
+        notes.append(bnote)
+    else:
+        summary, ok, bnote, bnotes = broker_check(db, broker, now)
+        notes += bnotes
+        notes += manage_broker_positions(db, broker, now)
+    if broker is not None:
+        notes += process_deployments(db, broker, quotes, now, summary, ok, bnote)
+    info = snapshot(db, quotes, now, summary=summary)
+    sysrow = st.system_state(db)
+    sysrow.runner_heartbeat_at = now
+    sysrow.runner_message = "; ".join(notes)[:2000] if notes else "OK"
+    db.commit()
+    return {"time": now.isoformat(), "notes": notes, "account": info}

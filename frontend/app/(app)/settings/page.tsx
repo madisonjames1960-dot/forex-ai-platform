@@ -1,0 +1,99 @@
+"use client";
+import { useState } from "react";
+import AISettingsCard from "@/components/AISettingsCard";
+import RiskSettingsForm from "@/components/RiskSettingsForm";
+import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "@/components/ui";
+import { api, ApiError, SystemStatus } from "@/lib/api";
+import { usePolling } from "@/lib/usePolling";
+
+type AuditItem = { id: number; actor: string; action: string; time: string };
+
+export default function SettingsPage() {
+  const status = usePolling(() => api<SystemStatus>("/api/system/status"), 60000);
+  const audit = usePolling(() => api<{ items: AuditItem[] }>("/api/system/audit?limit=15"), 60000);
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testing, setTesting] = useState(false);
+  const s = status.data;
+
+  const runTest = async () => {
+    setTesting(true);
+    setTest(null);
+    try {
+      const r = await api<{ environment: string; currency?: string; account_alias?: string }>("/api/market/provider/test", { method: "POST" });
+      setTest({ ok: true, text: `Connected to OANDA ${r.environment} account${r.account_alias ? ` "${r.account_alias}"` : ""} (${r.currency ?? "?"}).` });
+    } catch (e) {
+      setTest({ ok: false, text: e instanceof ApiError ? e.message : "Test failed" });
+    } finally {
+      setTesting(false);
+      audit.refresh();
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold">Settings</h1>
+        <p className="text-sm text-muted">Connections, operating mode and activity log.</p>
+      </div>
+      {status.error && <ErrorNote error={status.error} />}
+
+      <Card title="Market data provider">
+        {!s ? <Skeleton className="h-16" /> : (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2"><Dot on={s.data_provider.configured} />
+              <p className="font-medium">OANDA v20 ({s.data_provider.environment})</p>
+              {s.data_provider.configured ? <Badge tone="up">Credentials set</Badge> : <Badge tone="warn">Not connected</Badge>}
+            </div>
+            {!s.data_provider.configured && (
+              <p className="text-sm text-muted">
+                For security, the token is set on the server, not in this browser. Add <code className="text-ink">OANDA_API_TOKEN</code> and <code className="text-ink">OANDA_ACCOUNT_ID</code> to the backend&apos;s environment variables (Render &rarr; Environment), then redeploy. See the README for steps.
+              </p>
+            )}
+            <Button variant="ghost" onClick={runTest} disabled={testing || !s.data_provider.configured}>{testing ? "Testing..." : "Test connection"}</Button>
+            {test && <p className={`text-sm ${test.ok ? "text-up" : "text-down"}`}>{test.text}</p>}
+          </div>
+        )}
+      </Card>
+
+      <Card title="Economic calendar">
+        {!s ? <Skeleton className="h-10" /> : (
+          <div className="space-y-2 text-sm">
+            <div className="flex items-center gap-2"><Dot on={s.economic_calendar.configured} /><p className="font-medium">Finance Calendar (free developer plan)</p>
+              {s.economic_calendar.configured ? <Badge tone="up">Key set</Badge> : <Badge tone="warn">Not connected</Badge>}</div>
+            <p className="text-muted">Add <code className="text-ink">FINANCE_CALENDAR_API_KEY</code> on the server. The free plan is for personal use and allows 100 requests a month, so the app refreshes once a day.</p>
+          </div>
+        )}
+      </Card>
+
+      <AISettingsCard />
+
+      <Card title="Operating mode">
+        {!s ? <Skeleton className="h-16" /> : (
+          <div className="space-y-2 text-sm">
+            <p><span className="font-medium">{s.mode === "paper" ? "Paper trading" : "Analysis only"}</span> <Badge tone="accent">Active</Badge></p>
+            <p className="text-muted">Switch between analysis and paper trading on the <a href="/trading" className="text-accent-2 underline">Trading</a> page. Live trading unlocks only in Phase 7, by you, on this screen, never from chat.</p>
+          </div>
+        )}
+      </Card>
+
+      <Card title="Risk limits">
+        <RiskSettingsForm />
+      </Card>
+
+      <Card title="Recent activity">
+        {audit.error && <ErrorNote error={audit.error} />}
+        {audit.data ? (
+          <ul className="divide-y divide-line/60 text-sm">
+            {audit.data.items.map((i) => (
+              <li key={i.id} className="flex flex-wrap justify-between gap-2 py-2">
+                <span><span className="text-ink">{i.action}</span> <span className="text-muted">by {i.actor}</span></span>
+                <span className="text-xs text-muted">{new Date(i.time).toLocaleString()}</span>
+              </li>
+            ))}
+            {audit.data.items.length === 0 && <li className="py-2 text-muted">No activity yet.</li>}
+          </ul>
+        ) : !audit.error && <Skeleton className="h-24" />}
+      </Card>
+    </div>
+  );
+}

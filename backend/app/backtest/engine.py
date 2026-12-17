@@ -1,0 +1,179 @@
+"""Bar-by-bar backtest engine.
+
+Rules (all chosen to be honest, not flattering):
+- A signal is read at the close of bar i; the trade opens at the OPEN of bar i+1.
+- Buys fill at the ask and sells at the bid: mid price +/- half the spread, plus slippage against you.
+  The real spread of each candle is used when known, otherwise a typical spread for the pair.
+- Stops and targets are checked on every bar. If one bar touches both, the STOP is assumed to fill first.
+- If a bar opens beyond the stop (a gap), the fill is at that worse open price.
+  If it opens beyond the target, the fill is only the target price (no bonus from lucky gaps).
+- Position size = fixed % of current equity at risk, capped by maximum leverage.
+- Profit is converted to a USD account (exact for the 7 majors).
+- One position at a time per strategy and pair.
+"""
+from dataclasses import asdict, dataclass
+
+import numpy as np
+import pandas as pd
+
+from app.market_data.instruments import pip_size
+from app.strategies.base import Strategy
+
+# Conservative typical spreads (pips) used only when a candle has no recorded spread.
+TYPICAL_SPREAD_PIPS = {"EUR_USD": 1.4, "USD_JPY": 1.4, "GBP_USD": 1.8, "AUD_USD": 1.6,
+                       "USD_CAD": 2.2, "USD_CHF": 2.0, "NZD_USD": 2.2}
+
+
+@dataclass
+class Costs:
+    slippage_pips: float = 0.5
+    commission_per_100k: float = 0.0  # USD per side per 100k units (OANDA standard pricing is spread-only)
+    spread_multiplier: float = 1.0
+
+
+@dataclass
+class AccountSettings:
+    start_equity: float = 10_000.0
+    risk_pct: float = 0.5
+    max_leverage: float = 20.0
+
+
+@dataclass
+class Trade:
+    direction: int
+    entry_time: str
+    exit_time: str
+    entry: float
+    exit: float
+    stop: float
+    target: float | None
+    units: int
+    risk_usd: float
+    pnl_usd: float
+    r: float
+    exit_reason: str
+    bars: int
+    cost_usd: float
+    entry_hour_utc: int
+    reason: str
+
+
+@dataclass
+class Result:
+    trades: list[Trade]
+    equity: pd.Series  # equity (realised + open P/L at close) per bar in the tested window
+    skipped: int  # signals not taken (e.g. price gapped past the stop before entry)
+
+
+def _usd(instrument: str, quote_amount: float, price: float) -> float:
+    """Convert an amount in the quote currency to USD (USD account)."""
+    return quote_amount if instrument.endswith("_USD") else quote_amount / price
+
+
+def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instrument: str,
+        costs: Costs = Costs(), account: AccountSettings = AccountSettings(),
+        start: int = 0, end: int | None = None) -> Result:
+    o, h, l, c = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
+    pip = pip_size(instrument)
+    default_spread = TYPICAL_SPREAD_PIPS.get(instrument, 2.0) * pip
+    spread = df["spread"].to_numpy(dtype=float) if "spread" in df else np.full(len(df), np.nan)
+    spread = np.where(np.isfinite(spread) & (spread > 0), spread, default_spread) * costs.spread_multiplier
+    slip = costs.slippage_pips * pip
+    times = df.index
+    end = len(df) if end is None else min(end, len(df))
+    start = max(start, strategy.warmup, 1)
+
+    equity = account.start_equity
+    eq_curve = np.full(end - start, np.nan) if end > start else np.array([])
+    trades: list[Trade] = []
+    skipped = 0
+    pos = None  # dict for the open position
+    pending = None  # signal waiting for next bar's open
+
+    def close_pos(i: int, price: float, reason: str):
+        nonlocal equity, pos
+        d = pos["dir"]
+        pnl_quote = (price - pos["entry"]) * d * pos["units"]
+        pnl = _usd(instrument, pnl_quote, price)
+        commission = costs.commission_per_100k * pos["units"] / 100_000 * 2
+        pnl -= commission
+        equity += pnl
+        trades.append(Trade(d, times[pos["i"]].isoformat(), times[i].isoformat(), round(pos["entry"], 6),
+                            round(price, 6), round(pos["stop"], 6), None if pos["target"] is None else round(pos["target"], 6),
+                            pos["units"], round(pos["risk"], 2), round(pnl, 2), round(pnl / pos["risk"], 3), reason,
+                            i - pos["i"] + 1, round(pos["cost"] + commission, 2), times[pos["i"]].hour, pos["reason"]))
+        pos = None
+
+    for i in range(start, end):
+        half = spread[i] / 2
+        # 1) open a pending order at this bar's open
+        if pending is not None and pos is None:
+            sig = pending
+            pending = None
+            d = sig.direction
+            entry = o[i] + d * (half + slip)  # buy at ask (+slip), sell at bid (-slip)
+            risk_per_unit_quote = (entry - sig.stop) * d
+            if risk_per_unit_quote <= 0 or (sig.target is not None and (sig.target - entry) * d <= 0):
+                skipped += 1  # price already beyond stop/target at the open: the idea is void
+            else:
+                risk_usd = equity * account.risk_pct / 100
+                per_unit_usd = _usd(instrument, risk_per_unit_quote, sig.stop)
+                units = int(risk_usd / per_unit_usd)
+                notional_usd = units * entry if instrument.endswith("_USD") else units
+                max_units = int(equity * account.max_leverage / (entry if instrument.endswith("_USD") else 1))
+                if notional_usd > equity * account.max_leverage:
+                    units = max_units
+                if units < 1:
+                    skipped += 1
+                else:
+                    cost_quote = (half + slip) * units * 2  # entry + typical exit cost
+                    pos = {"dir": d, "entry": entry, "stop": sig.stop, "target": sig.target, "units": units, "i": i,
+                           "risk": units * per_unit_usd, "cost": _usd(instrument, cost_quote, entry),
+                           "max_bars": sig.max_bars, "reason": sig.reason}
+
+        # 2) manage the open position inside this bar
+        if pos is not None:
+            d = pos["dir"]
+            # exit side prices: a long sells at the bid, a short buys at the ask
+            eo, eh, el, ec = (x - d * half for x in (o[i], h[i], l[i], c[i]))
+            stop, target = pos["stop"], pos["target"]
+            if d == 1:
+                gap_stop, hit_stop = eo <= stop, el <= stop
+                gap_tgt, hit_tgt = target is not None and eo >= target, target is not None and eh >= target
+            else:
+                gap_stop, hit_stop = eo >= stop, eh >= stop
+                gap_tgt, hit_tgt = target is not None and eo <= target, target is not None and el <= target
+            if gap_stop:
+                close_pos(i, eo - d * slip, "stop (gap)")
+            elif gap_tgt:  # a gap past the target is filled AT the target: we never count luck beyond it
+                close_pos(i, target, "target (gap)")
+            elif hit_stop:  # checked before target: if both happen in one bar, assume the stop
+                close_pos(i, stop - d * slip, "stop")
+            elif hit_tgt:
+                close_pos(i, target, "target")
+            elif pos["max_bars"] and i - pos["i"] + 1 >= pos["max_bars"]:
+                close_pos(i, ec - d * slip, "time")
+
+        # 3) look for a new signal at this bar's close
+        if pos is None and pending is None and i < end - 1:
+            sig = strategy.signal(i, arrays, params)
+            if sig is not None:
+                pending = sig
+
+        # mark-to-market equity at the close
+        open_pl = 0.0
+        if pos is not None:
+            px = c[i] - pos["dir"] * half
+            open_pl = _usd(instrument, (px - pos["entry"]) * pos["dir"] * pos["units"], px)
+        eq_curve[i - start] = equity + open_pl
+
+    if pos is not None:  # close anything still open at the end of the window
+        last = end - 1
+        close_pos(last, c[last] - pos["dir"] * spread[last] / 2, "end of data")
+        eq_curve[-1] = equity
+
+    return Result(trades, pd.Series(eq_curve, index=times[start:end]), skipped)
+
+
+def trade_dicts(trades: list[Trade]) -> list[dict]:
+    return [asdict(t) for t in trades]

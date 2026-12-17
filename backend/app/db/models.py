@@ -1,0 +1,337 @@
+"""Database tables for Phase 1. Later phases add trades, signals, journal, etc. via new migrations."""
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    BigInteger, Boolean, DateTime, Index, Integer, JSON, Numeric, String, Text, func,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.session import Base
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[str] = mapped_column(String(20), default="owner")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LoginAttempt(Base):
+    __tablename__ = "login_attempts"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    ip: Mapped[str] = mapped_column(String(64))
+    success: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    actor: Mapped[str] = mapped_column(String(255))  # user email or "system"
+    action: Mapped[str] = mapped_column(String(80), index=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class SystemState(Base):
+    """Single-row table holding the platform's operating mode and kill switch."""
+    __tablename__ = "system_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    mode: Mapped[str] = mapped_column(String(20), default="analysis_only")  # analysis_only | paper | live
+    new_trades_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
+    runner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    runner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | oanda_practice
+    broker_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    broker_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reconcile_issues: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class Candle(Base):
+    """Validated OHLC candles from the data provider (mid prices)."""
+    __tablename__ = "candles"
+    instrument: Mapped[str] = mapped_column(String(16), primary_key=True)
+    granularity: Mapped[str] = mapped_column(String(8), primary_key=True)
+    time: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    open: Mapped[float] = mapped_column(Numeric(18, 8))
+    high: Mapped[float] = mapped_column(Numeric(18, 8))
+    low: Mapped[float] = mapped_column(Numeric(18, 8))
+    close: Mapped[float] = mapped_column(Numeric(18, 8))
+    volume: Mapped[int] = mapped_column(Integer)  # provider tick count, NOT global FX volume
+    spread: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)  # ask-bid at candle open, if known
+    complete: Mapped[bool] = mapped_column(Boolean)
+    source: Mapped[str] = mapped_column(String(20))
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("ix_candles_lookup", "instrument", "granularity", time.desc()),)
+
+
+class DataQualityEvent(Base):
+    __tablename__ = "data_quality_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    instrument: Mapped[str] = mapped_column(String(16), index=True)
+    granularity: Mapped[str] = mapped_column(String(8))
+    kind: Mapped[str] = mapped_column(String(40))  # gap | duplicate | bad_ohlc | out_of_order
+    detail: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class EconomicEvent(Base):
+    """Scheduled economic releases. Times are stored in UTC."""
+    __tablename__ = "economic_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    provider: Mapped[str] = mapped_column(String(30))
+    external_id: Mapped[str] = mapped_column(String(120))
+    title: Mapped[str] = mapped_column(String(255))
+    country: Mapped[str] = mapped_column(String(8))
+    currency: Mapped[str] = mapped_column(String(8), index=True)
+    time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    impact: Mapped[str] = mapped_column(String(10))  # high | medium | low
+    all_day: Mapped[bool] = mapped_column(Boolean, default=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("uq_event_provider_ext", "provider", "external_id", unique=True),)
+
+
+class ApiUsage(Base):
+    """Counts calls to rate-limited free APIs, per provider per UTC day."""
+    __tablename__ = "api_usage"
+    provider: Mapped[str] = mapped_column(String(30), primary_key=True)
+    day: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ScanResult(Base):
+    """Every scan's verdict per pair, kept for audit (candidates are not trades)."""
+    __tablename__ = "scan_results"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    instrument: Mapped[str] = mapped_column(String(16), index=True)
+    status: Mapped[str] = mapped_column(String(20))  # suitable | caution | stand_aside
+    alignment: Mapped[str] = mapped_column(String(40))
+    candidates: Mapped[list] = mapped_column(JSON, default=list)
+    reasons: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class Job(Base):
+    """Background work stored in Postgres (no Redis). Picked up with FOR UPDATE SKIP LOCKED."""
+    __tablename__ = "jobs"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(40), index=True)  # history_sync | backtest
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)  # queued|running|done|failed|cancelled
+    progress: Mapped[float] = mapped_column(Numeric(5, 2), default=0)
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BacktestRun(Base):
+    """One strategy x pair validation result. Always a historical simulation, never a promise."""
+    __tablename__ = "backtest_runs"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    job_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    strategy: Mapped[str] = mapped_column(String(40), index=True)
+    version: Mapped[str] = mapped_column(String(20))
+    instrument: Mapped[str] = mapped_column(String(16), index=True)
+    timeframe: Mapped[str] = mapped_column(String(8))
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    costs: Mapped[dict] = mapped_column(JSON, default=dict)
+    verdict: Mapped[str] = mapped_column(String(30))
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)  # metrics for in-sample, out-of-sample, walk-forward
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class RiskSettings(Base):
+    """Single row. Changed only by the owner on Settings; every change is audited. Never loosened automatically."""
+    __tablename__ = "risk_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    risk_per_trade_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=0.5)
+    max_daily_loss_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=1.0)
+    max_weekly_loss_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=3.0)
+    max_drawdown_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=8.0)
+    max_open_positions: Mapped[int] = mapped_column(Integer, default=3)
+    max_positions_per_currency: Mapped[int] = mapped_column(Integer, default=2)
+    min_reward_risk: Mapped[float] = mapped_column(Numeric(6, 3), default=1.0)
+    min_stop_pips: Mapped[float] = mapped_column(Numeric(6, 2), default=5.0)
+    max_leverage: Mapped[float] = mapped_column(Numeric(6, 2), default=10.0)
+    block_when_calendar_unknown: Mapped[bool] = mapped_column(Boolean, default=True)
+    allowed_sessions: Mapped[list] = mapped_column(JSON, default=lambda: ["Sydney", "Tokyo (Asian)", "London", "New York"])
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class PaperAccount(Base):
+    __tablename__ = "paper_account"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    currency: Mapped[str] = mapped_column(String(3), default="USD")
+    starting_balance: Mapped[float] = mapped_column(Numeric(14, 2), default=10000)
+    balance: Mapped[float] = mapped_column(Numeric(14, 2), default=10000)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class StrategyDeployment(Base):
+    """A strategy switched on for one pair in paper trading. Only allowed with a 'promising' Lab verdict."""
+    __tablename__ = "strategy_deployments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    strategy: Mapped[str] = mapped_column(String(40))
+    version: Mapped[str] = mapped_column(String(20))
+    instrument: Mapped[str] = mapped_column(String(16))
+    params: Mapped[dict] = mapped_column(JSON, default=dict)
+    backtest_run_id: Mapped[int] = mapped_column(BigInteger)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    ai_review: Mapped[str] = mapped_column(String(10), default="advisory", server_default="advisory")  # off | advisory | veto
+    last_bar_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    enabled_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("uq_deploy_strategy_pair", "strategy", "instrument", unique=True),)
+
+
+class Position(Base):
+    """Paper (simulated) positions. Every row is labelled simulated; Phase 6 adds broker-confirmed live ones."""
+    __tablename__ = "positions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    client_order_id: Mapped[str] = mapped_column(String(120), unique=True)  # blocks duplicate orders
+    simulated: Mapped[bool] = mapped_column(Boolean, default=True)
+    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | oanda_practice
+    broker_trade_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    strategy: Mapped[str] = mapped_column(String(40), index=True)
+    version: Mapped[str] = mapped_column(String(20))
+    instrument: Mapped[str] = mapped_column(String(16), index=True)
+    direction: Mapped[int] = mapped_column(Integer)
+    units: Mapped[int] = mapped_column(Integer)
+    entry_price: Mapped[float] = mapped_column(Numeric(18, 8))
+    stop: Mapped[float] = mapped_column(Numeric(18, 8))
+    target: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    risk_usd: Mapped[float] = mapped_column(Numeric(14, 2))
+    max_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    entry_spread: Mapped[float] = mapped_column(Numeric(18, 8))
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10), default="open", index=True)  # open | closed
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    checked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    exit_price: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    exit_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    pnl_usd: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
+    r: Mapped[float | None] = mapped_column(Numeric(8, 3), nullable=True)
+    mfe_pips: Mapped[float] = mapped_column(Numeric(10, 1), default=0)
+    mae_pips: Mapped[float] = mapped_column(Numeric(10, 1), default=0)
+    cost_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+
+
+class Decision(Base):
+    """Journal of every trade decision: approved, or rejected with the rules that blocked it."""
+    __tablename__ = "decisions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    source: Mapped[str] = mapped_column(String(20), default="strategy")  # strategy | ai (Phase 5)
+    strategy: Mapped[str] = mapped_column(String(40))
+    instrument: Mapped[str] = mapped_column(String(16), index=True)
+    bar_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    direction: Mapped[int] = mapped_column(Integer)
+    outcome: Mapped[str] = mapped_column(String(24), index=True)  # approved | rejected | ai_rejected | ai_wait | broker_rejected | unverified
+    reason: Mapped[str] = mapped_column(Text)
+    proposal: Mapped[dict] = mapped_column(JSON, default=dict)
+    checks: Mapped[list] = mapped_column(JSON, default=list)
+    position_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    ai_decision: Mapped[str | None] = mapped_column(String(10), nullable=True)  # APPROVE | REJECT | WAIT | ERROR
+    ai_record: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class EquitySnapshot(Base):
+    __tablename__ = "equity_snapshots"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    balance: Mapped[float] = mapped_column(Numeric(14, 2))
+    equity: Mapped[float] = mapped_column(Numeric(14, 2))
+    open_positions: Mapped[int] = mapped_column(Integer)
+    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")
+
+
+class AIUsage(Base):
+    """AI calls per UTC day, to stay inside the free tier."""
+    __tablename__ = "ai_usage"
+    day: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    errors: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    role: Mapped[str] = mapped_column(String(12))  # user | assistant
+    content: Mapped[str] = mapped_column(Text)
+    tools_used: Mapped[list] = mapped_column(JSON, default=list)
+    actions: Mapped[list] = mapped_column(JSON, default=list)  # safe actions actually performed
+    source: Mapped[str] = mapped_column(String(12), default="ai")  # ai | command
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class ResearchReport(Base):
+    __tablename__ = "research_reports"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    findings: Mapped[list] = mapped_column(JSON, default=list)  # computed by code, not by AI
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)  # optional AI wording of the findings
+    created_by: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class PushSubscription(Base):
+    """A browser/phone that receives push alerts (Web Push)."""
+    __tablename__ = "push_subscriptions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    p256dh: Mapped[str] = mapped_column(String(200))
+    auth: Mapped[str] = mapped_column(String(100))
+    user_agent: Mapped[str] = mapped_column(String(300), default="")
+    failures: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class NotificationSettings(Base):
+    __tablename__ = "notification_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trade_opened: Mapped[bool] = mapped_column(Boolean, default=True)
+    trade_closed: Mapped[bool] = mapped_column(Boolean, default=True)
+    risk_alerts: Mapped[bool] = mapped_column(Boolean, default=True)  # broker/reconcile problems, stop, loss limit
+    ai_vetoes: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class NotificationLog(Base):
+    """One row per alert sent; the unique key stops the same alert going out twice."""
+    __tablename__ = "notification_log"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), unique=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(Text, default="")
+    delivered: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

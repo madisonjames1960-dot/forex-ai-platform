@@ -1,0 +1,119 @@
+"""Push alerts to the owner's phone/desktop (Web Push with VAPID; no paid service).
+
+Each alert has a unique key; a key already in notification_log is never sent again, so repeated cycles,
+retries or overlapping ticks cannot spam you. Dead subscriptions (HTTP 404/410) are removed.
+"""
+import hashlib
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.db.models import Decision, NotificationLog, NotificationSettings, Position, PushSubscription
+from app.trading import state as st
+
+log = logging.getLogger("notify")
+KINDS = ("trade_opened", "trade_closed", "risk_alerts", "ai_vetoes")
+_sender = None  # tests replace this with a fake
+
+
+def configured() -> bool:
+    s = get_settings()
+    return bool(s.vapid_public_key and s.vapid_private_key)
+
+
+def settings_row(db: Session) -> NotificationSettings:
+    row = db.get(NotificationSettings, 1)
+    if row is None:
+        row = NotificationSettings(id=1, trade_opened=True, trade_closed=True, risk_alerts=True, ai_vetoes=False)
+        db.add(row)
+        db.commit()
+    return row
+
+
+def _default_sender(sub: PushSubscription, payload: str) -> int:
+    """Send one push. Returns the HTTP status (201 = delivered)."""
+    from pywebpush import WebPushException, webpush
+    s = get_settings()
+    try:
+        r = webpush({"endpoint": sub.endpoint, "keys": {"p256dh": sub.p256dh, "auth": sub.auth}}, data=payload,
+                    vapid_private_key=s.vapid_private_key, vapid_claims={"sub": s.vapid_subject}, ttl=3600, timeout=10)
+        return getattr(r, "status_code", 201)
+    except WebPushException as e:
+        return getattr(e.response, "status_code", 500) if e.response is not None else 500
+
+
+def send(db: Session, kind: str, key: str, title: str, body: str, url: str = "/trading") -> bool:
+    """Send an alert once. Returns True if it was new (logged), even when no device is subscribed."""
+    if kind not in KINDS or not getattr(settings_row(db), kind):
+        return False
+    db.add(NotificationLog(key=key[:200], kind=kind, title=title[:200], body=body[:1000]))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return False  # already sent
+    if not configured():
+        return True
+    payload = json.dumps({"title": title, "body": body, "url": url, "tag": kind})
+    delivered = 0
+    for sub in db.scalars(select(PushSubscription)).all():
+        status = (_sender or _default_sender)(sub, payload)
+        if status in (404, 410):
+            db.delete(sub)  # the browser removed this subscription
+        elif 200 <= status < 300:
+            sub.last_ok_at, sub.failures = datetime.now(timezone.utc), 0
+            delivered += 1
+        else:
+            sub.failures += 1
+    entry = db.scalar(select(NotificationLog).where(NotificationLog.key == key[:200]))
+    if entry:
+        entry.delivered = delivered
+    db.commit()
+    return True
+
+
+def _pair(i: str) -> str:
+    return i.replace("_", "/")
+
+
+def after_cycle(db: Session, started_at: datetime) -> int:
+    """Look at what happened in the last cycle and send the matching alerts."""
+    n = 0
+    since = started_at - timedelta(minutes=2)
+    for d in db.scalars(select(Decision).where(Decision.created_at >= since)).all():
+        if d.outcome == "approved" and d.position_id:
+            p = db.get(Position, d.position_id)
+            if p:
+                where = "SIMULATED" if p.simulated else "OANDA practice"
+                n += send(db, "trade_opened", f"open:{p.id}",
+                          f"{'Buy' if p.direction == 1 else 'Sell'} {_pair(p.instrument)} opened",
+                          f"{p.units:,} units at {float(p.entry_price)} ({where}). Stop {float(p.stop)}, target {p.target and float(p.target)}.")
+        elif d.outcome in ("ai_rejected", "ai_wait"):
+            n += send(db, "ai_vetoes", f"ai:{d.id}", f"AI blocked {_pair(d.instrument)} {d.strategy}",
+                      (d.ai_record or {}).get("reasoning") or (d.ai_record or {}).get("error") or d.reason)
+        elif d.outcome == "rejected" and any(c["name"] in ("Daily loss", "Weekly loss", "Drawdown") and not c["passed"] for c in d.checks):
+            day = d.created_at.strftime("%Y-%m-%d")
+            n += send(db, "risk_alerts", f"losslimit:{day}", "Loss limit reached",
+                      "A loss limit was hit, so new trades are being rejected. Check the Trading page.")
+    recent = datetime.now(timezone.utc) - timedelta(hours=6)
+    for p in db.scalars(select(Position).where(Position.status == "closed", Position.closed_at >= recent)).all():
+        if p.exit_reason == "qa reset":
+            continue
+        pnl = float(p.pnl_usd or 0)
+        n += send(db, "trade_closed", f"close:{p.id}", f"{_pair(p.instrument)} closed: {p.exit_reason}",
+                  f"{'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} ({float(p.r or 0):+.2f}R){'' if p.simulated else ' at OANDA practice'}.")
+    s = st.system_state(db)
+    if s.reconcile_issues:
+        h = hashlib.sha1("|".join(s.reconcile_issues).encode()).hexdigest()[:16]
+        n += send(db, "risk_alerts", f"reconcile:{h}", "Broker records do not match",
+                  s.reconcile_issues[0] + " New trades were switched off.")
+    if s.broker_error:
+        h = hashlib.sha1(s.broker_error.encode()).hexdigest()[:12]
+        n += send(db, "risk_alerts", f"broker:{datetime.now(timezone.utc):%Y-%m-%d}:{h}", "Broker problem",
+                  f"{s.broker_error} New trades are blocked until it is fixed.")
+    return n

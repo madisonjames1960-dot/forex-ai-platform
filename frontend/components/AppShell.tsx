@@ -1,0 +1,109 @@
+"use client";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { api, token } from "@/lib/api";
+import ControlsBar from "./Controls";
+
+const NAV = [
+  { href: "/overview", label: "Overview", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
+  { href: "/assistant", label: "Assistant", icon: "M4 5h16v11H8l-4 4V5zM8 9h8M8 12h5" },
+  { href: "/markets", label: "Markets", icon: "M4 19V9m5 10V5m5 14v-7m5 7V8" },
+  { href: "/intelligence", label: "Intelligence", icon: "M12 3a6 6 0 00-3.5 10.9V17h7v-3.1A6 6 0 0012 3zM9.5 20h5" },
+  { href: "/calendar", label: "Calendar", icon: "M4 7h16v13H4zM4 11h16M8 3v4m8-4v4" },
+  { href: "/trading", label: "Trading", icon: "M3 17l6-6 4 4 8-8M15 7h6v6" },
+  { href: "/analytics", label: "Analytics", icon: "M4 20h16M7 16V9m5 7V5m5 11v-4" },
+  { href: "/lab", label: "Lab", icon: "M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3M7.5 15h9" },
+  { href: "/settings", label: "Settings", icon: "M12 15a3 3 0 100-6 3 3 0 000 6zm7.4-3a7.4 7.4 0 00-.1-1.2l2-1.6-2-3.4-2.4 1a7.6 7.6 0 00-2-1.2L14.5 3h-5l-.4 2.6a7.6 7.6 0 00-2 1.2l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 000 2.4l-2 1.6 2 3.4 2.4-1a7.6 7.6 0 002 1.2l.4 2.6h5l.4-2.6a7.6 7.6 0 002-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z" },
+];
+
+function Icon({ d }: { d: string }) {
+  return <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+}
+
+export function Logo() {
+  return (
+    <div className="flex items-center gap-2">
+      <div className="grid h-8 w-8 place-items-center rounded-lg bg-gradient-to-br from-accent to-indigo-500 text-sm font-bold text-white">FX</div>
+      <div className="leading-tight"><p className="text-sm font-semibold">Forex AI</p><p className="text-[11px] text-muted">Intelligence Platform</p></div>
+    </div>
+  );
+}
+
+export default function AppShell({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [user, setUser] = useState<{ name: string; email: string } | null>(null);
+  const [waking, setWaking] = useState(false);
+
+  useEffect(() => {
+    if (!token.get()) {
+      router.replace("/login");
+      return;
+    }
+    const slow = setTimeout(() => setWaking(true), 3000);
+    api<{ name: string; email: string }>("/api/auth/me")
+      .then(setUser)
+      .catch(() => router.replace("/login"))
+      .finally(() => clearTimeout(slow));
+  }, [router]);
+
+  const signOut = () => {
+    token.clear();
+    router.replace("/login");
+  };
+
+  if (!user) {
+    return (
+      <div className="grid min-h-screen place-items-center p-6 text-center">
+        <div>
+          <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <p className="text-sm text-muted">{waking ? "Waking up the server. On the free plan this can take up to a minute..." : "Loading..."}</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen lg:flex">
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-line bg-panel/60 p-4 lg:flex">
+        <Logo />
+        <nav className="mt-8 flex flex-col gap-1">
+          {NAV.map((n) => {
+            const active = pathname.startsWith(n.href);
+            return (
+              <Link key={n.href} href={n.href}
+                className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition ${active ? "bg-accent/15 text-accent-2" : "text-muted hover:bg-white/5 hover:text-ink"}`}>
+                <Icon d={n.icon} />{n.label}
+              </Link>
+            );
+          })}
+        </nav>
+        <div className="mt-6"><ControlsBar /></div>
+        <div className="mt-auto border-t border-line pt-4">
+          <p className="truncate text-sm">{user.name}</p>
+          <p className="truncate text-xs text-muted">{user.email}</p>
+          <button onClick={signOut} className="mt-3 text-xs text-muted underline hover:text-ink">Sign out</button>
+        </div>
+      </aside>
+
+      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-line bg-bg/90 px-4 py-3 backdrop-blur lg:hidden">
+        <Logo />
+        <div className="flex items-center gap-3"><ControlsBar compact /><button onClick={signOut} className="text-xs text-muted underline">Sign out</button></div>
+      </header>
+
+      <main className="mx-auto w-full max-w-6xl flex-1 p-4 pb-24 sm:p-6 lg:pb-6">{children}</main>
+
+      <nav className="fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-line bg-panel/95 backdrop-blur lg:hidden">
+        {NAV.map((n) => {
+          const active = pathname.startsWith(n.href);
+          return (
+            <Link key={n.href} href={n.href} className={`flex min-w-[4.25rem] flex-1 flex-col items-center gap-1 py-2.5 text-[10px] ${active ? "text-accent-2" : "text-muted"}`}>
+              <Icon d={n.icon} />{n.label}
+            </Link>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
