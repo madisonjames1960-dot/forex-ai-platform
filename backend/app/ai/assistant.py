@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai import llm
+from app.intel.style import MENTOR_STYLE
 from app.core.audit import audit
 from app.db.models import BacktestRun, ChatMessage, Decision, Position
 from app.market_data.instruments import MAJORS
@@ -22,18 +23,25 @@ from app.trading import state as st
 MAX_STEPS = 6
 HISTORY = 12
 
-SYSTEM = """You are the assistant inside the owner's Forex trading platform (paper trading only for now).
-Answer in simple, plain English. Be brief and clear. Explain trading terms for beginners when asked.
+SYSTEM = MENTOR_STYLE + """
 
-Rules:
-- Get facts ONLY by calling the tools. Never invent prices, trades, results or news.
-- Mark what is verified platform data and what is your opinion or estimate. Start opinions with "My view:".
-- No one can reliably predict the market. Never promise profit. Backtests and paper results are simulations.
-- You can do only two actions, and only when the user clearly asks: pause new trades, or switch on the
-  emergency stop. You CANNOT place, change or close trades, release the emergency stop, switch trading on,
-  change risk limits, or turn on live trading. If asked, say so and tell the user which screen does it
-  (Trading page, Settings > Risk limits).
-- If a tool returns an error or no data, say so plainly."""
+WHO YOU ARE: the tutor and assistant inside the user's Forex AI platform. You help them understand the forex
+market, the platform's own analysis and trades, and whether their strategies are working, so that over time they
+can supervise the trading system themselves. The account may be paper (pretend money), a practice account (demo
+money) or real money: check get_account and always say which.
+
+TOOLS AND FACTS:
+- Get every platform fact by calling a tool. For questions about the market today, use get_daily_briefing or
+  get_market_conditions; for "why did this trade lose", use review_closed_trade; for "is my strategy working",
+  use get_strategy_health; for "why does the bot want to buy", use explain_trade_decision; for risk settings,
+  use explain_risk; for words, use explain_term first and then add your own simple example if useful.
+- For general forex questions (what is leverage, why do rates move currencies), you can teach from general
+  knowledge, but don't state today's prices, news or events unless a tool gave them.
+
+WHAT YOU CAN DO: only two actions, and only when the user clearly asks: pause new trades, or switch on the
+emergency stop (which also closes all open trades). You CANNOT place, change or close individual trades, release
+the emergency stop, switch trading on, change risk limits or turn on real money. If asked, say so kindly and tell
+them which screen does it (Trading page, Settings > Risk limits). Explanations never change any trade."""
 
 
 def _tool(name, description, props=None, required=None):
@@ -58,6 +66,26 @@ TOOLS = [
           {"strategy": {"type": "string"}, "instrument": {"type": "string"}}),
     _tool("get_performance", "Paper-trading performance statistics and which risk rules block trades most."),
     _tool("get_risk_settings", "Current risk limits (read only)."),
+    _tool("get_daily_briefing", "Today's plain market briefing: strongest/weakest currencies, biggest moves, each pair's "
+          "condition, important news in the next 24 hours, reasons to be careful. Built from live data."),
+    _tool("get_market_conditions", "Each pair's market condition (trending up/down, sideways, jumpy, quiet, possible "
+          "breakout or turn, unusual move) in plain words with the numbers behind it, plus currency strength."),
+    _tool("get_strategy_health", "Is each running strategy behaving like its Lab test? Results kept separate for paper, "
+          "practice and real money, with status, reasons and how it did in each market condition."),
+    _tool("explain_trade_decision", "Plain explanation of one trade decision: why the system wanted it, what supports it, "
+          "what could make it fail, stop, target, money at risk, news. Use get_decisions first to find the id.",
+          {"decision_id": {"type": "integer"}}, ["decision_id"]),
+    _tool("review_closed_trade", "Plain review of one closed trade: why it was entered, what the price did, why it "
+          "closed, execution, and what can be learned. Use get_recent_trades first to find the id.",
+          {"position_id": {"type": "integer"}}, ["position_id"]),
+    _tool("explain_risk", "What risk settings mean in dollars for this account (risk per trade, size, leverage, margin, "
+          "loss limits). Without arguments it uses the current settings.",
+          {"risk_per_trade_pct": {"type": "number"}, "stop_pips": {"type": "number"},
+           "instrument": {"type": "string", "enum": MAJORS}}),
+    _tool("explain_term", "The platform's plain glossary entry for a trading word (pip, leverage, margin, stop loss, "
+          "drawdown, win rate, profit factor, breakout...).", {"term": {"type": "string"}}, ["term"]),
+    _tool("get_economic_events_explained", "Upcoming economic news with what each release is, why it matters, what the "
+          "market expects, and cautions. The free calendar has no actual results.", {"days": {"type": "integer"}}),
     _tool("pause_new_trades", "SAFE ACTION: stop new trades from opening. Use only when the user asks.",
           {"reason": {"type": "string"}}, ["reason"]),
     _tool("activate_emergency_stop", "SAFE ACTION: switch on the emergency stop. This blocks new trades AND closes every open trade at the market price. Use only when the user clearly asks for the emergency stop.",
@@ -81,8 +109,9 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
                     "runner_last_seen_seconds": None if hb is None else round((now - hb).total_seconds()),
                     "runner_note": s.runner_message, "phase": PHASE}
         if name == "get_account":
+            from app.intel.plain import SOURCES, source_of_broker
             _, info = st.account_state(db, _quotes(), now)
-            return info
+            return info | {"money": SOURCES[source_of_broker(info.get("broker"))]}
         if name == "get_open_positions":
             from app.trading.routes import _pos
             q = _quotes()
@@ -91,7 +120,8 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
             from app.trading.routes import _pos
             n = max(1, min(int(args.get("limit", 10)), 30))
             rows = db.scalars(select(Position).where(Position.status == "closed").order_by(Position.id.desc()).limit(n)).all()
-            return {"trades": [_pos(p) for p in rows], "label": "simulated"}
+            from app.intel.plain import SOURCES, source_of_broker
+            return {"trades": [_pos(p) | {"money": SOURCES[source_of_broker(p.broker)]} for p in rows]}
         if name == "get_decisions":
             n = max(1, min(int(args.get("limit", 10)), 30))
             q = select(Decision).order_by(Decision.id.desc()).limit(n)
@@ -151,6 +181,41 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
         if name == "get_risk_settings":
             from app.trading.routes import _risk_dict
             return _risk_dict(st.risk_settings(db))
+        if name == "get_daily_briefing":
+            from app.intel import briefing
+            b = briefing.get(db)
+            return {k: b.get(k) for k in ("headline", "confirmed", "possible", "view", "cautions", "created_at", "written_by")} | {
+                "facts": {k: b["facts"].get(k) for k in ("strength_today", "movers_today", "events_24h", "pairs")}}
+        if name == "get_market_conditions":
+            from app.intel.routes import conditions as conds
+            r = conds(db=db, _=None)
+            return {"pairs": [{k: p.get(k) for k in ("instrument", "label_text", "labels", "headline", "details", "evidence", "source")}
+                              for p in r["pairs"]], "strength": r["strength"]}
+        if name == "get_strategy_health":
+            from app.intel import health
+            return health.report(db)
+        if name == "explain_trade_decision":
+            from app.intel.routes import explain_decision
+            return explain_decision(int(args.get("decision_id", 0)), db=db, _=None)
+        if name == "review_closed_trade":
+            from app.intel.routes import review
+            return review(int(args.get("position_id", 0)), db=db, _=None)
+        if name == "explain_risk":
+            from app.intel.routes import RiskIn, risk_explain
+            rs = st.risk_settings(db)
+            body = RiskIn(risk_per_trade_pct=float(args.get("risk_per_trade_pct") or rs.risk_per_trade_pct),
+                          max_daily_loss_pct=float(rs.max_daily_loss_pct), max_weekly_loss_pct=float(rs.max_weekly_loss_pct),
+                          max_drawdown_pct=float(rs.max_drawdown_pct), max_open_positions=rs.max_open_positions,
+                          max_leverage=float(rs.max_leverage), stop_pips=float(args.get("stop_pips") or 20),
+                          instrument=str(args.get("instrument") or "EUR_USD"))
+            return risk_explain(body, db=db, _=None)
+        if name == "explain_term":
+            from app.intel.plain import lookup
+            return lookup(str(args.get("term", ""))) or {"not_in_glossary": True,
+                                                         "note": "Not in the glossary; explain it simply yourself."}
+        if name == "get_economic_events_explained":
+            from app.intel.routes import calendar_explained
+            return calendar_explained(days=max(1, min(int(args.get("days", 2)), 7)), db=db, _=None)
         if name == "pause_new_trades":
             s = st.system_state(db)
             s.new_trades_enabled = False
@@ -175,7 +240,9 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
 # ---------------- slash commands (no AI needed) ----------------
 
 HELP = ("Commands: /status (mode, stop, runner), /positions (open trades), /account (balance and P/L), "
-        "/pause (stop new trades), /stop (emergency stop), /help. Anything else is answered by the AI.")
+        "/briefing (today's market), /explain <word> (e.g. /explain leverage), "
+        "/pause (stop new trades), /stop (emergency stop: also closes open trades), /help. "
+        "Anything else is answered by the AI.")
 
 
 def command(db: Session, text: str, user_email: str) -> tuple[str, list]:
@@ -199,6 +266,19 @@ def command(db: Session, text: str, user_email: str) -> tuple[str, list]:
         lines = [f"{'Buy' if p['direction'] == 1 else 'Sell'} {p['instrument'].replace('_', '/')} {p['units']:,} units at {p['entry_price']}, "
                  f"stop {p['stop']}, target {p['target']}, open P/L {p.get('unrealised_usd')}" for p in ps]
         return "Open positions (simulated):\n" + "\n".join(lines), actions
+    if cmd == "/explain":
+        from app.intel.plain import lookup
+        word = text.strip()[len("/explain"):].strip()
+        hit = lookup(word) if word else None
+        if not hit:
+            return ("I don't have that word in my glossary yet. Ask it as a normal question and the AI will explain it."
+                    if word else "Add a word, for example: /explain leverage"), actions
+        return f"{hit['meaning']}\n\nExample: {hit['example']}", actions
+    if cmd == "/briefing":
+        from app.intel import briefing
+        b = briefing.get(db)
+        parts = [b["headline"], *b.get("confirmed", []), *b.get("cautions", []), b.get("view", "")]
+        return "\n".join(p for p in parts if p), actions
     if cmd == "/pause":
         run_tool(db, "pause_new_trades", {"reason": "/pause command"}, user_email, actions)
         return "Done. New trades are paused. Open positions keep their stops and targets. Switch new trades back on from the Trading page.", actions

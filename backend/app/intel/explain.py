@@ -184,7 +184,7 @@ def review_trade(pos: dict, proposal: dict | None, trades_so_far: int) -> dict:
                  f"The entry filled {abs(slip):g} pips {'worse' if slip > 0 else 'better'} than the price at the moment of the decision.")
     src = source_of_broker(pos.get("broker"))
     head = (f"Your {pair(inst)} {'buy' if d == 1 else 'sell'} closed with a "
-            f"{'profit' if won else 'loss'} of {money(pos.get('pnl_usd'))}"
+            f"{'profit' if won else 'loss'} of {money(abs(pos.get('pnl_usd') or 0))}"
             + (f" ({r:+.2f}R, where 1R is the amount risked)" if r is not None else "") + ".")
     if won:
         lesson = ("One winning trade doesn't prove the strategy works, just as one loss wouldn't prove it doesn't. "
