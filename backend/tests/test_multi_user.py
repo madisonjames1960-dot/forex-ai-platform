@@ -165,7 +165,10 @@ def test_owner_only_controls(client, two):
 
 def test_unverified_user_is_kept_out(client, auth):
     conftest.TEST_USER["id"] = None
-    make_user("new@example.com", role="user", name="New", verified=False)
-    h = login(client, "new@example.com")
+    uid = make_user("new@example.com", role="user", name="New", verified=False)
+    r = client.post("/api/auth/login", json={"email": "new@example.com", "password": PW})
+    assert r.status_code == 403 and "approval" in r.json()["detail"]
+    from app.core.security import create_access_token  # a sign-in made before the check still can't get in
+    h = {"Authorization": f"Bearer {create_access_token(uid, 0)}"}
     r = client.get("/api/trading/positions", headers=h)
     assert r.status_code == 403 and "confirm your email" in r.json()["detail"]

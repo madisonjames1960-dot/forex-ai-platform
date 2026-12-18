@@ -22,7 +22,7 @@ export const screenCache = {
 
 // Your name and email, remembered on this device so the app can open without waiting for the server.
 const USER_KEY = "fxai_user";
-export type CachedUser = { name: string; email: string };
+export type CachedUser = { name: string; email: string; role?: string };
 export const savedUser = {
   get: (): CachedUser | null => {
     if (typeof window === "undefined") return null;
@@ -33,7 +33,7 @@ export const savedUser = {
       return null;
     }
   },
-  set: (u: CachedUser) => window.localStorage.setItem(USER_KEY, JSON.stringify({ name: u.name, email: u.email })),
+  set: (u: CachedUser) => window.localStorage.setItem(USER_KEY, JSON.stringify({ name: u.name, email: u.email, role: u.role })),
 };
 
 export const token = {

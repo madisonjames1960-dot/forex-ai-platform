@@ -10,10 +10,5 @@
         }
       ]
     }
-  ],
-  "git": {
-    "deploymentEnabled": {
-      "multi-user": false
-    }
-  }
+  ]
 }

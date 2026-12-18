@@ -5,9 +5,10 @@ import { Button } from "./ui";
 
 export type Field = { name: string; label: string; type?: string; autoComplete?: string; hint?: string; minLength?: number };
 
-export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmit, footer, notice }: {
+export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmit, footer, notice, done }: {
   title: string; subtitle: string; fields: Field[]; submitLabel: string;
   onSubmit: (values: Record<string, string>) => Promise<void>; footer?: React.ReactNode; notice?: React.ReactNode;
+  done?: React.ReactNode; // shown in place of the form once it has worked
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +34,7 @@ export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmi
         <h1 className="mt-6 text-xl font-semibold">{title}</h1>
         <p className="mt-1 text-sm text-muted">{subtitle}</p>
         {notice && <div className="mt-3">{notice}</div>}
+        {done ? <div role="status" className="mt-6 rounded-xl border border-up/30 bg-up/10 p-3 text-sm text-ink">{done}</div> : <>
         <div className="mt-6 space-y-4">
           {fields.map((f) => (
             <label key={f.name} className="block">
@@ -49,6 +51,7 @@ export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmi
         </div>
         {error && <p role="alert" className="mt-4 rounded-lg border border-down/30 bg-down/10 p-2.5 text-sm text-down">{error}</p>}
         <Button type="submit" disabled={busy} className="mt-6 w-full">{busy ? "Please wait..." : submitLabel}</Button>
+        </>}
         {footer && <div className="mt-4 text-center text-xs text-muted">{footer}</div>}
       </form>
     </div>

@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     price_stale_seconds: int = 30
     price_cache_seconds: float = 2.0
 
+    # Email (sign-up confirmation, password reset) through Resend. Empty key = no emails: new users then
+    # wait for the owner to approve them on the Admin page, and password reset is not offered.
+    resend_api_key: str = ""
+    email_from: str = "Forex AI <no-reply@forexai.site>"
+    # Website address used in email links. Empty = the first address in FRONTEND_ORIGINS.
+    app_url: str = ""
+
     # Login protection
     login_max_failures: int = 5
     login_lockout_minutes: int = 15

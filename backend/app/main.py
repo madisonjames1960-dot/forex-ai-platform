@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.admin.routes import router as admin_router
 from app.ai.routes import router as ai_router
 from app.analysis.routes import router as analysis_router
 from app.auth.routes import router as auth_router
@@ -100,6 +101,7 @@ def create_app() -> FastAPI:
     app.include_router(ai_router)
     app.include_router(push_router)
     app.include_router(cron_router)
+    app.include_router(admin_router)
     return app
 
 
