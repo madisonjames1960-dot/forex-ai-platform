@@ -374,6 +374,7 @@ class CTraderBroker(RealBroker):
             raise BrokerRejected(f"{units} units is below this broker's smallest trade size, so no order was sent. "
                                  "A bigger account or a higher risk per trade is needed for this broker.")
         risk_usd = (vol // 100) * usd(instrument, per_unit, stop)
+        self._guard(instrument, vol // 100, risk_usd)
         digits = int(self.spec(instrument).get("digits") or (3 if instrument.endswith("JPY") else 5))
         tick = 10 ** max(0, 5 - digits)  # relative distances are in 1/100000 of a price unit, on the price grid
 

@@ -32,12 +32,12 @@ export default function TradingPage() {
     return () => window.removeEventListener(CONTROLS_EVENT, refreshOverview);
   }, [refreshOverview]);
 
-  const act = async (fn: () => Promise<unknown>, ok: string) => {
+  const act = async (fn: () => Promise<unknown>, ok: string | ((r: unknown) => { ok: boolean; text: string })) => {
     setBusy(true);
     setMsg(null);
     try {
-      await fn();
-      setMsg({ ok: true, text: ok });
+      const r = await fn();
+      setMsg(typeof ok === "string" ? { ok: true, text: ok } : ok(r));
     } catch (e) {
       setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Request failed" });
     } finally {
@@ -61,8 +61,12 @@ export default function TradingPage() {
       act(() => post(`/api/trading/positions/${p.id}/close`, { confirm: true }), "Position closed.");
   };
   const closeAll = () => {
-    const t = window.prompt("This closes ALL open simulated positions at the current price. Type CLOSE ALL to confirm.");
-    if (t !== null) act(() => post("/api/trading/positions/close-all", { confirm_text: t }), "All positions closed.");
+    const t = window.prompt("This closes ALL open positions at the current price. Type CLOSE ALL to confirm.");
+    if (t !== null) act(() => post("/api/trading/positions/close-all", { confirm_text: t }), (r) => {
+      const res = r as { closed: unknown[]; failed: { instrument: string; error: string }[] };
+      if (!res.failed?.length) return { ok: true, text: `Closed ${res.closed.length} position(s).` };
+      return { ok: false, text: `Closed ${res.closed.length}. Still open: ${res.failed.map((f) => `${f.instrument.replace("_", "/")} (${f.error})`).join("; ")}` };
+    });
   };
 
   if (ov.error && !d) return <ErrorNote error={ov.error} />;

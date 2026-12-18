@@ -220,6 +220,7 @@ class MetaApiBroker(RealBroker):
                                  "A bigger account or a higher risk per trade is needed for this broker.")
         sent_units = int(round(lots * self._contract(instrument)))
         risk_usd = sent_units * usd(instrument, per_unit, stop)
+        self._guard(instrument, sent_units, risk_usd)
         digits = int(self.spec(instrument).get("digits") or (3 if instrument.endswith("JPY") else 5))
         body = {"actionType": "ORDER_TYPE_BUY" if direction == 1 else "ORDER_TYPE_SELL",
                 "symbol": self.symbol(instrument), "volume": lots, "stopLoss": round(stop, digits),

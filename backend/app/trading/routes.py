@@ -164,34 +164,21 @@ class CloseIn(BaseModel):
 
 
 def _close_at_market(db: Session, positions: list[Position], user: User, reason: str) -> list[dict]:
-    from app.execution.oanda_broker import BrokerError, OandaBroker
+    """Close the given trades one by one; stops with an error message at a failure (single-trade close)."""
+    from app.trading.safety import close_position
     quotes, err = _quotes()
-    broker = PaperBroker(db, get_settings().paper_slippage_pips)
     now = datetime.now(timezone.utc)
     done = []
-    s = get_settings()
     for p in positions:
-        from app.brokers.service import TITLES, is_real, kind_of
-        if is_real(p.broker):
-            try:
-                from app.brokers.service import current_broker
-                b = current_broker(db)
-                if b.name != p.broker:
-                    raise BrokerError("this trade is on a broker account that isn't selected now. Pick it on the Trading page.")
-                b.close(p, None, reason, now)
-            except BrokerError as e:
-                raise HTTPException(502, f"{TITLES.get(kind_of(p.broker), 'The broker')} could not close {p.instrument}: {e}")
-            audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, broker=p.broker,
-                  price=float(p.exit_price) if p.exit_price is not None else None)
-            done.append(_pos(p))
-            continue
-        q = quotes.get(p.instrument)
-        if not q:
-            raise HTTPException(503, f"No live price for {p.instrument}; cannot close safely right now. {err or ''}".strip())
-        slip = broker.slippage_pips * (0.01 if p.instrument.endswith("JPY") else 0.0001)
-        price = (q["bid"] - slip) if p.direction == 1 else (q["ask"] + slip)
-        broker.close(p, price, reason, now)
-        audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, price=price)
+        try:
+            close_position(db, p, reason, quotes, now)
+        except LookupError as e:
+            raise HTTPException(503, f"{e} {err or ''}".strip())
+        except Exception as e:  # broker errors
+            db.rollback()
+            raise HTTPException(502, str(e))
+        audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, broker=p.broker,
+              price=float(p.exit_price) if p.exit_price is not None else None)
         done.append(_pos(p))
     return done
 
@@ -214,8 +201,10 @@ class CloseAllIn(BaseModel):
 def close_all(body: CloseAllIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     if body.confirm_text.strip().upper() != "CLOSE ALL":
         raise HTTPException(400, "Type CLOSE ALL to confirm.")
-    ps = db.scalars(select(Position).where(Position.status == "open")).all()
-    return {"closed": _close_at_market(db, ps, user, "manual close all")}
+    from app.trading.safety import liquidate_all
+    res = liquidate_all(db, "manual close all", user.email)
+    closed = [_pos(p) for p in db.scalars(select(Position).where(Position.id.in_(res["closed"]))).all()] if res["closed"] else []
+    return {"closed": closed, "failed": res["failed"]}
 
 
 @router.get("/api/trading/positions")
@@ -321,20 +310,24 @@ class SwitchIn(BaseModel):
 
 @router.post("/api/system/emergency-stop")
 def emergency(body: SwitchIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """ON: no new orders and every open trade is closed (see app/trading/safety.py for the policy).
+    OFF: nothing reopens, and new trades stay off until switched on again on purpose."""
     s = st.system_state(db)
-    s.emergency_stop = body.on
     if body.on:
-        s.new_trades_enabled = False  # stays off after release until switched on again on purpose
+        from app.trading.safety import activate_emergency_stop
+        res = activate_emergency_stop(db, user.email, "switched on by user")
+        return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": True,
+                "closed": res["closed"], "failed": res["failed"]}
+    s.emergency_stop = False
     db.commit()
-    audit(db, user.email, "system.emergency_stop", on=body.on)
+    audit(db, user.email, "system.emergency_stop", on=False)
     try:
         from app.notify.service import send
-        send(db, "risk_alerts", f"estop:{body.on}:{datetime.now(timezone.utc):%Y%m%d%H%M%S}",
-             "Emergency stop ON" if body.on else "Emergency stop released",
-             "No new trades will open." if body.on else "New trades stay off until you switch them on.")
+        send(db, "risk_alerts", f"estop:False:{datetime.now(timezone.utc):%Y%m%d%H%M%S}", "Emergency stop released",
+             "New trades stay off until you switch them on.")
     except Exception:
         db.rollback()
-    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop}
+    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": False}
 
 
 @router.post("/api/system/new-trades")

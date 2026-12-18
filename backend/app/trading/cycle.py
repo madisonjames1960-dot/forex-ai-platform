@@ -58,7 +58,7 @@ def _live_stop(db: Session, why: str) -> None:
     try:
         from app.notify.service import send
         send(db, "risk_alerts", f"live-stop:{datetime.now(timezone.utc):%Y%m%d%H%M}", "Emergency stop ON (real money)",
-             f"{why}. No new trades will open. Check your broker account.")
+             f"{why}. No new trades will open, and open trades are being closed. Check your broker account.")
     except Exception:
         db.rollback()
 
@@ -267,7 +267,8 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         if isinstance(broker, RealBroker):  # short id, letters/digits/dash only, stable per bar
             coid = f"fxai-{dep.id}-{int(bar_time.timestamp())}"
         else:
-            coid = f"paper:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
+            from app.core.tenant import current_user_id  # per user: two users may trade the same strategy and pair
+            coid = f"paper:{current_user_id(db) or 0}:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
         note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
         meta = {"strategy": dep.strategy, "version": dep.version, "reason": sig.reason, "max_hours": sig.max_bars}
         try:
@@ -321,6 +322,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         summary, ok, bnote, bnotes = broker_check(db, broker, now)
         notes += bnotes
         notes += manage_broker_positions(db, broker, now)
+    from app.trading.safety import sweep  # emergency stop / loss-limit policy, before any new trade
+    notes += sweep(db, quotes, now, summary if broker is not None else None)
     if broker is not None:
         try:
             notes += process_deployments(db, broker, quotes, now, summary, ok, bnote)

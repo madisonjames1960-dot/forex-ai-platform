@@ -22,13 +22,14 @@ export default function ControlsBar({ compact = false }: { compact?: boolean }) 
   const toggleStop = async () => {
     const turnOn = !c.emergency_stop;
     const msg = turnOn
-      ? "Turn ON the emergency stop? No new trades will be opened until you release it and switch new trades back on. Open positions stay open (close them on the Trading page)."
+      ? "Turn ON the emergency stop? Every open trade will be closed at the current price, and no new trades will open until you release it and switch new trades back on. Any trade that can't close right away is retried every few minutes."
       : "Release the emergency stop? New trades stay OFF until you switch them on again.";
     if (!window.confirm(msg)) return;
     setBusy(true);
     setErr(null);
     try {
-      await api("/api/system/emergency-stop", { method: "POST", body: JSON.stringify({ on: turnOn }) });
+      const r = await api<{ failed?: { instrument: string; error: string }[] }>("/api/system/emergency-stop", { method: "POST", body: JSON.stringify({ on: turnOn }) });
+      if (r.failed?.length) setErr(`Stop is ON. Still open, retrying: ${r.failed.map((f) => f.instrument.replace("_", "/")).join(", ")}`);
       window.dispatchEvent(new Event(CONTROLS_EVENT));
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : "Failed");

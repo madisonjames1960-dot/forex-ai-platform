@@ -60,7 +60,7 @@ TOOLS = [
     _tool("get_risk_settings", "Current risk limits (read only)."),
     _tool("pause_new_trades", "SAFE ACTION: stop new trades from opening. Use only when the user asks.",
           {"reason": {"type": "string"}}, ["reason"]),
-    _tool("activate_emergency_stop", "SAFE ACTION: switch on the emergency stop. Use only when the user asks.",
+    _tool("activate_emergency_stop", "SAFE ACTION: switch on the emergency stop. This blocks new trades AND closes every open trade at the market price. Use only when the user clearly asks for the emergency stop.",
           {"reason": {"type": "string"}}, ["reason"]),
 ]
 
@@ -159,12 +159,13 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
             actions.append("Paused new trades")
             return {"done": True, "new_trades_enabled": False}
         if name == "activate_emergency_stop":
-            s = st.system_state(db)
-            s.emergency_stop, s.new_trades_enabled = True, False
-            db.commit()
-            audit(db, f"assistant (for {user_email})", "system.emergency_stop", on=True, reason=str(args.get("reason", ""))[:200])
+            from app.trading.safety import activate_emergency_stop
+            res = activate_emergency_stop(db, f"assistant (for {user_email})", str(args.get("reason", ""))[:200])
             actions.append("Emergency stop ON")
-            return {"done": True, "emergency_stop": True}
+            if res["closed"]:
+                actions.append(f"Closed {len(res['closed'])} open trade(s)")
+            return {"done": True, "emergency_stop": True, "trades_closed": len(res["closed"]),
+                    "trades_still_open": [f["instrument"] for f in res["failed"]]}
         return {"error": f"Unknown tool {name}. The assistant has no such ability."}
     except Exception as e:  # a tool failure is reported to the model, never crashes the chat
         db.rollback()
@@ -203,7 +204,8 @@ def command(db: Session, text: str, user_email: str) -> tuple[str, list]:
         return "Done. New trades are paused. Open positions keep their stops and targets. Switch new trades back on from the Trading page.", actions
     if cmd == "/stop":
         run_tool(db, "activate_emergency_stop", {"reason": "/stop command"}, user_email, actions)
-        return "Done. Emergency stop is ON. No new trades will open. Release it from the sidebar button when you are ready.", actions
+        return ("Done. Emergency stop is ON. No new trades will open, and open trades are being closed at the market price. "
+                "Release it from the sidebar button when you are ready."), actions
     return f"Unknown command {cmd}. {HELP}", actions
 
 

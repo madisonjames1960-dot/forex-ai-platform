@@ -77,6 +77,17 @@ def unrealised(pos: Position, quotes: dict) -> float | None:
     return usd(pos.instrument, (px - float(pos.entry_price)) * pos.direction * pos.units, px)
 
 
+def risk_to_stop(pos: Position, quotes: dict) -> float:
+    """How much more this open trade could lose from the current price if its stop is hit (USD, never negative).
+    Without a live price, the trade's full planned risk is used, to be safe."""
+    q = quotes.get(pos.instrument)
+    if not q:
+        return float(pos.risk_usd)
+    px = q["bid"] if pos.direction == 1 else q["ask"]
+    stop = float(pos.stop)
+    return max(0.0, usd(pos.instrument, (px - stop) * pos.direction * pos.units, stop))
+
+
 def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None) -> tuple[AccountState, dict]:
     """Paper: from the simulated account. OANDA: balance/equity straight from the broker's account summary."""
     broker = system_state(db).broker
@@ -86,7 +97,9 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
     upl = 0.0
     missing = []
     opens = []
+    open_risk = 0.0
     for p in open_pos:
+        open_risk += risk_to_stop(p, quotes)
         u = unrealised(p, quotes)
         if u is None:
             missing.append(p.instrument)
@@ -108,12 +121,13 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
     snap_peak = float(db.scalar(select(func.max(EquitySnapshot.equity)).where(EquitySnapshot.broker == broker)) or 0)
     start_bal = float(acct.starting_balance) if broker == "paper" else balance
     peak = max(snap_peak, start_bal, equity)
-    state = AccountState(balance, equity, peak, r_day + upl, balance - r_day, r_week + upl, balance - r_week, tuple(opens))
+    state = AccountState(balance, equity, peak, r_day + upl, balance - r_day, r_week + upl, balance - r_week, tuple(opens),
+                         round(open_risk, 2))
     info = {"balance": round(balance, 2), "equity": round(equity, 2), "unrealised": round(upl, 2),
             "realised_today": round(r_day, 2), "today_pnl": round(r_day + upl, 2), "week_pnl": round(r_week + upl, 2),
             "peak_equity": round(peak, 2), "drawdown_pct": round((1 - equity / peak) * 100, 2) if peak else 0.0,
             "margin_used": round(float(broker_summary.margin_used), 2) if broker_summary else round(sum(o[2] for o in opens), 2),
-            "exposure_notional": round(sum(o[2] for o in opens), 2), "open_positions": len(open_pos),
+            "exposure_notional": round(sum(o[2] for o in opens), 2), "open_risk_usd": round(open_risk, 2), "open_positions": len(open_pos),
             "starting_balance": start_bal, "prices_missing_for": missing,
             "simulated": broker == "paper", "broker": broker,
             "margin_available": float(broker_summary.margin_available) if broker_summary else None}
