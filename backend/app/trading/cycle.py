@@ -205,6 +205,35 @@ def _ai_review(db, dep, sig, proposal, result, quotes, now, ev) -> tuple[str, di
     return decision_agent.review(db, ctx)
 
 
+def _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now) -> None:
+    """Plain explanation of the trade, written BEFORE the order is sent and saved with the decision.
+    Text only: it is never read by the risk engine or the broker, so it can't change or unlock anything."""
+    from app.intel.conditions import classify
+    from app.intel.explain import explain_trade
+    from app.intel.plain import source_of_broker
+    analysis = market_state = None
+    try:
+        from app.analysis.service import analyse_instrument
+        analysis = analyse_instrument(db, dep.instrument)
+        market_state = classify(dep.instrument, analysis)
+        proposal["market"] = {k: market_state.get(k) for k in ("primary", "labels", "headline")}
+    except Exception:  # noqa: BLE001 - an explanation problem must never block or change a trade
+        db.rollback()
+        log.exception("market condition for explanation failed")
+    try:
+        events = calendar.upcoming(db, now, days=2)
+        proposal["explain"] = explain_trade(
+            strategy=dep.strategy, strategy_name=getattr(strat, "name", dep.strategy), instrument=dep.instrument,
+            direction=sig.direction, price=result.entry, stop=sig.stop, target=sig.target, units=result.units,
+            risk_usd=result.risk_usd, equity=acct_state.equity, signal_reason=sig.reason,
+            source=source_of_broker(broker.name if isinstance(broker, RealBroker) else "paper"),
+            market=market_state, analysis=analysis, events=events, tested=proposal.get("tested"),
+            news_known=ev.get("known", False))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("trade explanation failed")
+
+
 def process_deployments(db: Session, broker, quotes: dict, now: datetime, summary=None,
                         broker_ok: bool = True, broker_note: str = "") -> list[str]:
     notes = []
@@ -254,6 +283,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         if not result.approved:
             _record(db, dep, bar_time, sig, "rejected", result.summary(), proposal, result.checks)
             continue
+        _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         ai_dec, ai_rec = None, None
         if dep.ai_review in ("advisory", "veto"):
             ai_dec, ai_rec = _ai_review(db, dep, sig, proposal, result, quotes, now, ev)

@@ -77,6 +77,13 @@ def _pair(i: str) -> str:
     return i.replace("_", "/")
 
 
+def _where(p) -> str:
+    """Which kind of money this trade used, in plain words."""
+    from app.intel.plain import source_of_broker
+    return {"paper": "Paper trade: pretend money", "practice": "Practice account: demo money",
+            "real": "REAL MONEY"}[source_of_broker(p.broker)]
+
+
 def after_cycle(db: Session, started_at: datetime) -> int:
     """Look at what happened in the last cycle and send the matching alerts."""
     n = 0
@@ -85,25 +92,31 @@ def after_cycle(db: Session, started_at: datetime) -> int:
         if d.outcome == "approved" and d.position_id:
             p = db.scalar(select(Position).where(Position.id == d.position_id))
             if p:
-                where = "SIMULATED" if p.simulated else "OANDA practice"
+                ex = (d.proposal or {}).get("explain") or {}
+                where = _where(p)
+                body = (f"{ex.get('meaning') or ''} If the stop is hit you could lose about ${float(p.risk_usd):,.2f}. "
+                        f"({where})").strip()
+                if (odds := odds_text((d.proposal or {}).get("tested"))):
+                    body += f" {odds}"
                 n += send(db, "trade_opened", f"open:{p.id}",
-                          f"{'Buy' if p.direction == 1 else 'Sell'} {_pair(p.instrument)} opened",
-                          f"{p.units:,} units at {float(p.entry_price)} ({where}). Stop {float(p.stop)}, target {p.target and float(p.target)}."
-                          + (f" {odds}" if (odds := odds_text((d.proposal or {}).get("tested"))) else ""))
+                          f"{'Bought' if p.direction == 1 else 'Sold'} {_pair(p.instrument)}", body[:400])
         elif d.outcome in ("ai_rejected", "ai_wait"):
             n += send(db, "ai_vetoes", f"ai:{d.id}", f"AI blocked {_pair(d.instrument)} {d.strategy}",
                       (d.ai_record or {}).get("reasoning") or (d.ai_record or {}).get("error") or d.reason)
         elif d.outcome == "rejected" and any(c["name"] in ("Daily loss", "Weekly loss", "Drawdown") and not c["passed"] for c in d.checks):
             day = d.created_at.strftime("%Y-%m-%d")
             n += send(db, "risk_alerts", f"losslimit:{day}", "Loss limit reached",
-                      "A loss limit was hit, so new trades are being rejected. Check the Trading page.")
+                      "You've reached a loss limit, so no new trades will open for now. That's the safety net working.")
     recent = datetime.now(timezone.utc) - timedelta(hours=6)
     for p in db.scalars(select(Position).where(Position.status == "closed", Position.closed_at >= recent)).all():
         if p.exit_reason == "qa reset":
             continue
         pnl = float(p.pnl_usd or 0)
-        n += send(db, "trade_closed", f"close:{p.id}", f"{_pair(p.instrument)} closed: {p.exit_reason}",
-                  f"{'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} ({float(p.r or 0):+.2f}R){'' if p.simulated else ' at OANDA practice'}.")
+        from app.intel.explain import _exit_words
+        n += send(db, "trade_closed", f"close:{p.id}",
+                  f"{_pair(p.instrument)} closed with a {'profit' if pnl > 0 else 'loss'} of ${abs(pnl):,.2f}",
+                  f"It closed because {_exit_words(p.exit_reason)}. One trade says little on its own; "
+                  f"open the Trading page for the full review. ({_where(p)})")
     s = st.system_state(db)
     if s.reconcile_issues:
         h = hashlib.sha1("|".join(s.reconcile_issues).encode()).hexdigest()[:16]

@@ -111,6 +111,11 @@ class EconomicEvent(Base):
     time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     impact: Mapped[str] = mapped_column(String(10))  # high | medium | low
     all_day: Mapped[bool] = mapped_column(Boolean, default=False)
+    # As text exactly as the source gives them; None when the source doesn't (the free Forex Factory feed
+    # has forecast and previous, but never the actual result).
+    forecast: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    previous: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    actual: Mapped[str | None] = mapped_column(String(30), nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("uq_event_provider_ext", "provider", "external_id", unique=True),)
@@ -424,3 +429,15 @@ class BrokerAccount(Owned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("uq_broker_user_account", "user_id", "kind", "environment", "account_id", unique=True),)
+
+
+class Briefing(Owned, Base):
+    """The daily market briefing: the facts it was built from (all from platform data) and the words shown.
+    One per user per trading day, refreshed on request at most once an hour."""
+    __tablename__ = "briefings"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    day: Mapped[str] = mapped_column(String(10), index=True)  # trading day (starts 17:00 New York), YYYY-MM-DD
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    facts: Mapped[dict] = mapped_column(JSON, default=dict)
+    content: Mapped[dict] = mapped_column(JSON, default=dict)
+    written_by: Mapped[str] = mapped_column(String(20), default="rules")  # rules | ai

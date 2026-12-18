@@ -94,8 +94,8 @@ def test_push_trade_alert_sent_once(client, auth, db, fake, push):
     run_cycle(db, NOW)
     notify.after_cycle(db, NOW)
     notify.after_cycle(db, NOW)  # same events again: no second alert
-    opened = [p for p in sent if "opened" in p]
-    assert len(opened) == 1 and "SIMULATED" in opened[0]
+    opened = [p for p in sent if "Bought EUR/USD" in p]
+    assert len(opened) == 1 and "pretend money" in opened[0] and "could lose about $" in opened[0]
     cfg = client.get("/api/push/config", headers=auth).json()
     assert cfg["devices"] == 1 and cfg["recent"][0]["delivered"] == 1
 

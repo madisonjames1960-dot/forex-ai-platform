@@ -40,6 +40,14 @@ class Event:
     time: datetime
     impact: str
     all_day: bool
+    # The numbers, as text exactly as the source gives them (e.g. "0.3%", "2.50%", "215K"). None = not given.
+    forecast: str | None = None
+    previous: str | None = None
+    actual: str | None = None
+
+
+def _num(v) -> str | None:
+    return None if v in (None, "") else str(v).strip()[:30] or None
 
 
 def _first(d: dict, *keys):
@@ -95,7 +103,9 @@ def parse_events(payload) -> tuple[list[Event], int, bool]:
             continue
         ext = _first(raw, "id", "event_id", "uid")
         ext = str(ext) if ext is not None else hashlib.sha1(f"{title}|{country}|{when.isoformat()}".encode()).hexdigest()[:24]
-        out.append(Event(ext, str(title)[:255], country[:8], ccy[:8], when, impact, all_day))
+        out.append(Event(ext, str(title)[:255], country[:8], ccy[:8], when, impact, all_day,
+                         _num(_first(raw, "forecast", "consensus")), _num(_first(raw, "previous", "prior")),
+                         _num(_first(raw, "actual"))))
     return out, skipped, truncated
 
 
@@ -174,7 +184,9 @@ def parse_ff(payload) -> tuple[list[Event], int]:
             continue
         when = when.astimezone(timezone.utc)
         ext = hashlib.sha1(f"ff|{title}|{ccy}|{when.isoformat()}".encode()).hexdigest()[:24]
-        out.append(Event(ext, title[:255], ccy[:8], ccy[:8], when, impact, all_day))
+        num = lambda k: (str(raw.get(k)).strip()[:30] or None) if raw.get(k) not in (None, "") else None  # noqa: E731
+        out.append(Event(ext, title[:255], ccy[:8], ccy[:8], when, impact, all_day,
+                         num("forecast"), num("previous"), num("actual")))
     return out, skipped
 
 
