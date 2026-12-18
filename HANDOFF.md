@@ -171,13 +171,15 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
   page is visible.
 
 ### Deploy: DONE (Dec 17 2026)
-- Website: https://forex-ai-drab.vercel.app (Vercel project `forex-ai`, root `frontend`, env API_ORIGIN).
+- Website: https://forexai.site (own domain since Dec 18; bought by the owner on Namecheap; DNS: A @ 216.198.79.1,
+  CNAME www 23394ed70700d24c.vercel-dns-017.com; www.forexai.site redirects to forexai.site).
+  Old address https://forex-ai-drab.vercel.app still works (Vercel project `forex-ai`, root `frontend`, env API_ORIGIN).
   (forex-ai.vercel.app belonged to another account.)
 - Backend: https://forex-ai-api.vercel.app (Vercel project `forex-ai-api`, root `backend`, FastAPI, 300 s).
   Both projects deploy from GitHub main on every push.
 - Neon database `neon-camel-kite` connected to forex-ai-api (sets DATABASE_URL and POSTGRES_* vars).
-- Env on forex-ai-api: ENVIRONMENT=production, OANDA_ENVIRONMENT=practice, FRONTEND_ORIGINS and
-  VAPID_SUBJECT = the website URL. The owner made and added himself (Production only): JWT_SECRET,
+- Env on forex-ai-api: ENVIRONMENT=production, OANDA_ENVIRONMENT=practice, FRONTEND_ORIGINS =
+  https://forexai.site,https://www.forexai.site,https://forex-ai-drab.vercel.app; VAPID_SUBJECT = the website URL. The owner made and added himself (Production only): JWT_SECRET,
   OWNER_SETUP_KEY, CRON_SECRET, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, GEMINI_API_KEY, OANDA_API_TOKEN,
   OANDA_ACCOUNT_ID (OANDA v20 demo account). After any env change, redeploy forex-ai-api.
 - Owner account created via /setup on Dec 17. OWNER_SETUP_KEY now does nothing (setup only works with no user).
