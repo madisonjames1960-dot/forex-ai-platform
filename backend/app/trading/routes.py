@@ -63,7 +63,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
     quotes, err = _quotes()
     sysrow = st.system_state(db)
     summary, broker_live_error = None, None
-    if sysrow.broker != "paper":
+    if sysrow.broker in ("oanda_practice", "oanda_live"):
         from app.execution.oanda_broker import BrokerError
         from app.trading.cycle import make_broker
         try:
