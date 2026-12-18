@@ -14,7 +14,9 @@ class Settings(BaseSettings):
 
     # Auth
     jwt_secret: str = Field(..., min_length=32)
-    jwt_expiry_hours: int = 12
+    # How long a sign-in lasts. The app renews it about once a day while it is used, so the owner
+    # signs in once and stays signed in unless the app goes unused for this long.
+    jwt_expiry_hours: int = 24 * 30
     # Needed once, to create the single owner account. Remove it from the host after setup.
     owner_setup_key: str = ""
 

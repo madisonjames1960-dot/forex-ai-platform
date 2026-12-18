@@ -31,6 +31,20 @@ export function Logo() {
   );
 }
 
+// A sign-in lasts 30 days. While the app is used, swap it for a fresh one about once a day,
+// so you only sign in again after 30 days of not opening the app at all.
+const RENEWED_KEY = "fxai_token_renewed";
+function renewSignIn() {
+  const last = Number(window.localStorage.getItem(RENEWED_KEY) || 0);
+  if (Date.now() - last < 20 * 3600 * 1000) return;
+  api<{ access_token: string }>("/api/auth/refresh", { method: "POST" })
+    .then((r) => {
+      token.set(r.access_token);
+      window.localStorage.setItem(RENEWED_KEY, String(Date.now()));
+    })
+    .catch(() => {}); // the current sign-in still works; try again next time
+}
+
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -44,7 +58,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     }
     const slow = setTimeout(() => setWaking(true), 3000);
     api<{ name: string; email: string }>("/api/auth/me")
-      .then(setUser)
+      .then((u) => {
+        setUser(u);
+        renewSignIn();
+      })
       .catch(() => router.replace("/login"))
       .finally(() => clearTimeout(slow));
   }, [router]);

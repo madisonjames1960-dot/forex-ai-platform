@@ -68,7 +68,7 @@ def setup(body: SetupIn, request: Request, db: Session = Depends(get_db)):
     db.add(user)
     db.commit()
     audit(db, user.email, "auth.owner_created", ip=client_ip(request))
-    return TokenOut(access_token=create_access_token(user.id))
+    return TokenOut(access_token=create_access_token(user.id, user.session_version or 0))
 
 
 @router.post("/login", response_model=TokenOut)
@@ -96,9 +96,23 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         audit(db, email, "auth.login_failed", ip=ip)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or password is wrong.")
     audit(db, email, "auth.login", ip=ip)
-    return TokenOut(access_token=create_access_token(user.id))
+    return TokenOut(access_token=create_access_token(user.id, user.session_version or 0))
 
 
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
     return UserOut(id=user.id, name=user.name, email=user.email, role=user.role)
+
+
+@router.post("/refresh", response_model=TokenOut)
+def refresh(user: User = Depends(get_current_user)):
+    """Swap a valid sign-in for a fresh one, so an app in regular use never has to sign in again."""
+    return TokenOut(access_token=create_access_token(user.id, user.session_version or 0))
+
+
+@router.post("/sign-out-everywhere", status_code=204)
+def sign_out_everywhere(request: Request, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Ends every sign-in on every device (for example after losing a phone)."""
+    user.session_version = (user.session_version or 0) + 1
+    db.commit()
+    audit(db, user.email, "auth.sign_out_everywhere", ip=client_ip(request))

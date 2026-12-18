@@ -1,11 +1,12 @@
 "use client";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import AISettingsCard from "@/components/AISettingsCard";
 import InstallApp from "@/components/InstallApp";
 import NotificationsCard from "@/components/NotificationsCard";
 import RiskSettingsForm from "@/components/RiskSettingsForm";
 import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, SystemStatus } from "@/lib/api";
+import { api, ApiError, SystemStatus, token } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 type AuditItem = { id: number; actor: string; action: string; time: string };
@@ -71,6 +72,7 @@ export default function SettingsPage() {
 
       <InstallApp />
       <NotificationsCard />
+      <SignInCard />
 
       <Card title="Operating mode">
         {!s ? <Skeleton className="h-16" /> : (
@@ -100,5 +102,37 @@ export default function SettingsPage() {
         ) : !audit.error && <Skeleton className="h-24" />}
       </Card>
     </div>
+  );
+}
+
+function SignInCard() {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const signOutEverywhere = async () => {
+    if (!window.confirm("Sign out on every phone and computer, including this one? You will need your password to sign in again.")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/api/auth/sign-out-everywhere", { method: "POST" });
+      token.clear();
+      window.localStorage.removeItem("fxai_token_renewed");
+      router.replace("/login");
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : "Could not sign out. Try again.");
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Sign-in">
+      <div className="space-y-3 text-sm">
+        <p className="text-muted">You stay signed in on each device. The sign-in renews while you use the app and ends only after 30 days without opening it.</p>
+        <p className="text-muted">Lost a phone, or signed in on someone else&apos;s device? Sign out everywhere at once.</p>
+        <Button variant="ghost" onClick={signOutEverywhere} disabled={busy}>{busy ? "Signing out..." : "Sign out on all devices"}</Button>
+        {error && <p className="text-down">{error}</p>}
+      </div>
+    </Card>
   );
 }
