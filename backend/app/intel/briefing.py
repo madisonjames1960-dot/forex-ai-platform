@@ -157,7 +157,10 @@ def get(db: Session, now: datetime | None = None, refresh: bool = False) -> dict
     day = day_key(now)
     row = db.scalar(select(Briefing).where(Briefing.day == day).order_by(Briefing.id.desc()).limit(1))
     fresh_enough = row is not None and (now - row.created_at) < timedelta(minutes=REFRESH_MINUTES)
-    if row is not None and (not refresh or fresh_enough):
+    # A briefing written while prices were down is rebuilt by itself after 10 minutes.
+    stale_no_prices = row is not None and not (row.facts or {}).get("prices_live") and \
+        (now - row.created_at) >= timedelta(minutes=10)
+    if row is not None and not stale_no_prices and (not refresh or fresh_enough):
         return _out(row)
     facts = gather(db, now)
     content = rule_text(facts)

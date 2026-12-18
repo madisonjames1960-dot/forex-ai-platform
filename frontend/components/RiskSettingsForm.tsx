@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError, RiskSettingsT } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
+import { RiskExplainer } from "./intel";
 import { Button, ErrorNote, Skeleton } from "./ui";
 
 type Resp = { settings: RiskSettingsT; bounds: Record<string, [number, number]>; sessions: string[] };
@@ -88,13 +89,16 @@ export default function RiskSettingsForm() {
           })}
         </div>
       </div>
+      <RiskExplainer values={{ risk_per_trade_pct: form.risk_per_trade_pct, max_daily_loss_pct: form.max_daily_loss_pct,
+        max_weekly_loss_pct: form.max_weekly_loss_pct, max_drawdown_pct: form.max_drawdown_pct,
+        max_open_positions: form.max_open_positions, max_leverage: form.max_leverage }} />
       {looser.length > 0 && <p className="text-xs text-warn">Loosening: {looser.join(", ")}</p>}
       {msg && <p className={`text-sm ${msg.ok ? "text-up" : "text-down"}`}>{msg.text}</p>}
       <div className="flex items-center gap-3">
         <Button onClick={save} disabled={busy}>{busy ? "Saving..." : "Save risk settings"}</Button>
         {saved.updated_by && <span className="text-xs text-muted">Last changed by {saved.updated_by}{saved.updated_at ? ` on ${new Date(saved.updated_at).toLocaleString()}` : ""}</span>}
       </div>
-      <p className="text-xs text-muted">The risk engine checks every trade against these limits and sizes it itself. Nothing else in the platform, including the AI in Phase 5, can change these values.</p>
+      <p className="text-xs text-muted">The risk engine checks every trade against these limits and sizes it itself. Nothing else in the platform, including the AI, can change these values.</p>
     </div>
   );
 }

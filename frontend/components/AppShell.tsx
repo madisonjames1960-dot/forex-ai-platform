@@ -10,7 +10,7 @@ const ADMIN = { href: "/admin", label: "Admin", icon: "M16 11a4 4 0 10-8 0 4 4 0
 
 const NAV = [
   { href: "/overview", label: "Overview", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
-  { href: "/assistant", label: "Assistant", icon: "M4 5h16v11H8l-4 4V5zM8 9h8M8 12h5" },
+  { href: "/assistant", label: "Tutor", icon: "M4 5h16v11H8l-4 4V5zM8 9h8M8 12h5" },
   { href: "/markets", label: "Markets", icon: "M4 19V9m5 10V5m5 14v-7m5 7V8" },
   { href: "/intelligence", label: "Intelligence", icon: "M12 3a6 6 0 00-3.5 10.9V17h7v-3.1A6 6 0 0012 3zM9.5 20h5" },
   { href: "/calendar", label: "Calendar", icon: "M4 7h16v13H4zM4 11h16M8 3v4m8-4v4" },

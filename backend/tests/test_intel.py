@@ -322,6 +322,9 @@ def test_briefing_when_prices_and_calendar_fail(client, auth, db, monkeypatch):
     assert "can't read live prices" in b["headline"]
     assert any("calendar couldn't be read" in c for c in b["cautions"])
     assert any("Live prices aren't available" in c for c in b["cautions"])
+    # written while prices were down: rebuilt by itself after 10 minutes, not stuck for the day
+    later = briefing.get(db, datetime.fromisoformat(b["created_at"]) + timedelta(minutes=11))
+    assert later["created_at"] != b["created_at"]
 
 
 # ---------- endpoints: read-only, signed-in only, survive missing data ----------

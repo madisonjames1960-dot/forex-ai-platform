@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useState } from "react";
+import { BriefingCard } from "@/components/intel";
 import { AccountPanel, ChartPanel, RiskMeterPanel, SessionsPanel, TerminalTabs, Watchlist } from "@/components/terminal";
 import { Card, Dot, Skeleton } from "@/components/ui";
 import { api, RiskUsage, SessionsResponse, SystemStatus, TradingOverview, WatchRow } from "@/lib/api";
@@ -29,6 +30,8 @@ export default function OverviewPage() {
         <h1 className="text-2xl font-semibold">Overview</h1>
         <p className="text-sm text-muted">Live prices, your account and risk in one place.</p>
       </div>
+
+      <BriefingCard compact />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Card title="Mode" className="p-3! sm:p-4!">
