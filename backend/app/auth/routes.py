@@ -20,8 +20,9 @@ from app.db.session import get_db
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-# Used so a login for an unknown email takes the same time as a wrong password.
-_DUMMY_HASH = hash_password("timing-equaliser-not-a-real-password")
+# Used so a login for an unknown email takes the same time as a wrong password. A fixed bcrypt hash
+# (cost 12) of a throwaway string, so start-up doesn't spend time making one. It matches no password.
+_DUMMY_HASH = "$2b$12$Q6QJp1d1r3xZ0M3cYQe9Ue0x5mWQkqk3nqv2bQ3zJm9yN0s7cV6aK"
 
 
 class SetupIn(BaseModel):

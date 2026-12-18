@@ -23,7 +23,7 @@ function when(iso: string) {
 
 export default function CalendarPage() {
   const [ccy, setCcy] = useState<string | null>(null);
-  const cal = usePolling(() => api<CalendarResponse>(`/api/calendar${ccy ? `?currency=${ccy}` : ""}`), 300000, ccy ?? "all");
+  const cal = usePolling(() => api<CalendarResponse>(`/api/calendar${ccy ? `?currency=${ccy}` : ""}`), 300000, ccy ?? "all", "calendar");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const d = cal.data;

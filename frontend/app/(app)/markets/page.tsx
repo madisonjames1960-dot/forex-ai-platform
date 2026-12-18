@@ -5,7 +5,7 @@ import { api, PricesResponse } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 export default function MarketsPage() {
-  const prices = usePolling(() => api<PricesResponse>("/api/market/prices"), 2000);
+  const prices = usePolling(() => api<PricesResponse>("/api/market/prices"), 2000, "", "prices");
   const d = prices.data;
   return (
     <div className="space-y-5">

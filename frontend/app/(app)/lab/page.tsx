@@ -32,9 +32,9 @@ function NumField({ label, value, onChange, step, min, max, hint }: {
 }
 
 export default function LabPage() {
-  const strategies = usePolling(() => api<{ strategies: StrategyInfo[] }>("/api/lab/strategies"), 600000);
-  const coverage = usePolling(() => api<{ coverage: Coverage[] }>("/api/lab/data"), 30000);
-  const jobs = usePolling(() => api<{ jobs: Job[] }>("/api/lab/jobs?limit=15"), 3000);
+  const strategies = usePolling(() => api<{ strategies: StrategyInfo[] }>("/api/lab/strategies"), 600000, "", "lab-strategies");
+  const coverage = usePolling(() => api<{ coverage: Coverage[] }>("/api/lab/data"), 30000, "", "lab-data");
+  const jobs = usePolling(() => api<{ jobs: Job[] }>("/api/lab/jobs?limit=15"), 3000, "", "lab-jobs");
   const active = jobs.data?.jobs.filter((j) => j.status === "queued" || j.status === "running") ?? [];
   const working = useJobDriver(active.length > 0, jobs.refresh);
   const lastBacktest = jobs.data?.jobs.find((j) => j.kind === "backtest" && j.status === "done");

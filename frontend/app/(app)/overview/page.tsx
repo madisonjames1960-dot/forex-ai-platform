@@ -14,11 +14,11 @@ const MODE_NOTE: Record<string, string> = {
 };
 
 export default function OverviewPage() {
-  const status = usePolling(() => api<SystemStatus>("/api/system/status"), 30000);
-  const sessions = usePolling(() => api<SessionsResponse>("/api/market/sessions"), 30000);
-  const watch = usePolling(() => api<{ pairs: WatchRow[] }>("/api/market/watchlist"), 5000);
-  const ov = usePolling(() => api<TradingOverview>("/api/trading/overview"), 8000);
-  const risk = usePolling(() => api<RiskUsage>("/api/risk/usage"), 15000);
+  const status = usePolling(() => api<SystemStatus>("/api/system/status"), 30000, "", "status");
+  const sessions = usePolling(() => api<SessionsResponse>("/api/market/sessions"), 30000, "", "sessions");
+  const watch = usePolling(() => api<{ pairs: WatchRow[] }>("/api/market/watchlist"), 5000, "", "watchlist");
+  const ov = usePolling(() => api<TradingOverview>("/api/trading/overview"), 8000, "", "trading-overview");
+  const risk = usePolling(() => api<RiskUsage>("/api/risk/usage"), 15000, "", "risk-usage");
   const [pair, setPair] = useState("EUR_USD");
   const s = status.data;
   const rows = watch.data?.pairs ?? null;

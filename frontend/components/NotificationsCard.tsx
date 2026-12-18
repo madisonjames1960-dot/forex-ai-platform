@@ -19,7 +19,7 @@ const KINDS: { key: Kind; label: string; hint: string }[] = [
 ];
 
 export default function NotificationsCard() {
-  const cfg = usePolling(() => api<PushConfig>("/api/push/config"), 60000);
+  const cfg = usePolling(() => api<PushConfig>("/api/push/config"), 60000, "", "push-config");
   const [device, setDevice] = useState<"checking" | "unsupported" | "ios_install" | "off" | "on" | "blocked">("checking");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);

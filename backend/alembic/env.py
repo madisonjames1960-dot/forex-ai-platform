@@ -21,6 +21,12 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    shared = config.attributes.get("connection")
+    if shared is not None:  # the app passes its own connection (see app/db/migrate.py)
+        context.configure(connection=shared, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+        return
     engine = create_engine(get_settings().database_url)
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)

@@ -15,10 +15,10 @@ function Stat({ label, value, cls = "" }: { label: string; value: string; cls?: 
 }
 
 export default function TradingPage() {
-  const ov = usePolling(() => api<TradingOverview>("/api/trading/overview"), 5000);
-  const decisions = usePolling(() => api<{ items: DecisionRow[] }>("/api/trading/decisions?limit=30"), 15000);
-  const closed = usePolling(() => api<{ items: PositionRow[] }>("/api/trading/positions?status=closed&limit=30"), 15000);
-  const eligible = usePolling(() => api<{ items: Eligible[] }>("/api/trading/eligible"), 60000);
+  const ov = usePolling(() => api<TradingOverview>("/api/trading/overview"), 5000, "", "trading-overview");
+  const decisions = usePolling(() => api<{ items: DecisionRow[] }>("/api/trading/decisions?limit=30"), 15000, "", "decisions-30");
+  const closed = usePolling(() => api<{ items: PositionRow[] }>("/api/trading/positions?status=closed&limit=30"), 15000, "", "closed-30");
+  const eligible = usePolling(() => api<{ items: Eligible[] }>("/api/trading/eligible"), 60000, "", "eligible");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [openDecision, setOpenDecision] = useState<number | null>(null);

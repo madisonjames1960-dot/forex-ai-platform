@@ -189,7 +189,7 @@ function MethodCard({ m, onChange }: { m: CustomMethod; onChange: () => void }) 
 }
 
 export function LearnFromVideo({ onStrategiesChanged }: { onStrategiesChanged: () => void }) {
-  const methods = usePolling(() => api<{ items: CustomMethod[]; ai_connected: boolean }>("/api/lab/custom"), 600000);
+  const methods = usePolling(() => api<{ items: CustomMethod[]; ai_connected: boolean }>("/api/lab/custom"), 600000, "", "lab-custom");
   const [url, setUrl] = useState("");
   const [part, setPart] = useState(false);
   const [from, setFrom] = useState("");

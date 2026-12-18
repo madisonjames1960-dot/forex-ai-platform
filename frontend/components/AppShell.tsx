@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { api, token } from "@/lib/api";
+import { ApiError, api, savedUser, token } from "@/lib/api";
 import ControlsBar from "./Controls";
 import InstallApp from "./InstallApp";
 
@@ -48,6 +48,7 @@ function renewSignIn() {
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  // Open at once with the name saved on this device; the server check below runs in the background.
   const [user, setUser] = useState<{ name: string; email: string } | null>(null);
   const [waking, setWaking] = useState(false);
 
@@ -56,13 +57,20 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       router.replace("/login");
       return;
     }
+    const cached = savedUser.get();
+    if (cached) queueMicrotask(() => setUser((u) => u ?? cached));
     const slow = setTimeout(() => setWaking(true), 3000);
     api<{ name: string; email: string }>("/api/auth/me")
       .then((u) => {
         setUser(u);
+        savedUser.set(u);
         renewSignIn();
       })
-      .catch(() => router.replace("/login"))
+      .catch((e) => {
+        // Signed out (401) is already sent to the sign-in page by api(). If the server is only slow or
+        // waking up, stay here when we know who you are: each screen retries on its own.
+        if (!(e instanceof ApiError && e.status === 0 && savedUser.get())) router.replace("/login");
+      })
       .finally(() => clearTimeout(slow));
   }, [router]);
 

@@ -19,7 +19,7 @@ const FIELDS: [keyof RiskSettingsT, string, string, number][] = [
 ];
 
 export default function RiskSettingsForm() {
-  const r = usePolling(() => api<Resp>("/api/risk/settings"), 3600000);
+  const r = usePolling(() => api<Resp>("/api/risk/settings"), 3600000, "", "risk-settings");
   const [form, setForm] = useState<RiskSettingsT | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);

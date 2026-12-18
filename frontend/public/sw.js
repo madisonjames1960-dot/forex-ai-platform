@@ -1,10 +1,11 @@
 /* Forex AI service worker.
    - App shell and /_next/static files: cache-first (they never change once built).
-   - Pages: network-first, falling back to the cached copy when offline.
+   - Pages: network-first. If the network is slow (over 3 seconds) or offline, the saved copy is shown,
+     and the fresh page is still saved for next time.
    - /api/...: NEVER cached. Prices, positions and account data always come live from the server.
    - Push alerts: shows the notification and opens the right screen when tapped. */
-const VERSION = "fxai-v1";
-const SHELL = ["/overview", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/badge-96.png"];
+const VERSION = "fxai-v2";
+const SHELL = ["/", "/login", "/overview", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/badge-96.png"];
 
 // Keep the cache small: old build files pile up after each update, so drop the oldest beyond a limit.
 const MAX_ENTRIES = 250;
@@ -47,11 +48,15 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (req.mode === "navigate") {
+    const fresh = fetch(req).then((res) => {
+      if (res.ok) put(req, res);
+      return res;
+    });
+    const saved = () => caches.match(req).then((hit) => hit || caches.match("/overview"));
+    const slow = new Promise((resolve) => setTimeout(resolve, 3000)).then(() => caches.match(req));
+    event.waitUntil(fresh.catch(() => undefined));
     event.respondWith(
-      fetch(req).then((res) => {
-        if (res.ok) put(req, res);
-        return res;
-      }).catch(() => caches.match(req).then((hit) => hit || caches.match("/overview"))),
+      Promise.race([fresh, slow.then((hit) => hit || fresh)]).catch(saved),
     );
   }
 });

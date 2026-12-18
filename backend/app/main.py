@@ -1,4 +1,5 @@
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -18,8 +19,15 @@ from app.core.config import get_settings
 from app.market_data.routes import router as market_router
 from app.system.routes import router as system_router
 
-logging.basicConfig(level=logging.INFO, format='{"t":"%(asctime)s","lvl":"%(levelname)s","msg":"%(message)s"}')
+# force=True: the hosting runtime may set up logging first; without it our INFO lines never show.
+logging.basicConfig(level=logging.INFO, format='{"t":"%(asctime)s","lvl":"%(levelname)s","msg":"%(message)s"}',
+                    force=True)
 log = logging.getLogger("app")
+for noisy in ("httpx", "httpcore", "alembic.runtime.plugins"):
+    logging.getLogger(noisy).setLevel(logging.WARNING)  # keeps request URLs and plugin chatter out of the logs
+timing_log = logging.getLogger("app.timing")
+_STARTED = time.monotonic()
+_first_request = True
 
 
 @asynccontextmanager
@@ -59,7 +67,15 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
+        global _first_request
+        cold, _first_request = _first_request, False
+        t0 = time.monotonic()
         response = await call_next(request)
+        ms = round((time.monotonic() - t0) * 1000)
+        # One short line per request (no query string, no body) so slow pages can be found in the logs.
+        timing_log.info("%s %s %s %dms%s", request.method, request.url.path, response.status_code, ms,
+                        f" cold_start (instance up {round((t0 - _STARTED) * 1000)}ms)" if cold else "")
+        response.headers["Server-Timing"] = f"app;dur={ms}"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"

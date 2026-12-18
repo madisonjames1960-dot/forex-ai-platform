@@ -12,8 +12,8 @@ import { usePolling } from "@/lib/usePolling";
 type AuditItem = { id: number; actor: string; action: string; time: string };
 
 export default function SettingsPage() {
-  const status = usePolling(() => api<SystemStatus>("/api/system/status"), 60000);
-  const audit = usePolling(() => api<{ items: AuditItem[] }>("/api/system/audit?limit=15"), 60000);
+  const status = usePolling(() => api<SystemStatus>("/api/system/status"), 60000, "", "status");
+  const audit = usePolling(() => api<{ items: AuditItem[] }>("/api/system/audit?limit=15"), 60000, "", "audit");
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const s = status.data;

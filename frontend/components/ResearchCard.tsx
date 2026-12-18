@@ -5,7 +5,7 @@ import { usePolling } from "@/lib/usePolling";
 import { Badge, Button, Card } from "./ui";
 
 export default function ResearchCard() {
-  const r = usePolling(() => api<{ reports: ResearchReportT[] }>("/api/research"), 3600000);
+  const r = usePolling(() => api<{ reports: ResearchReportT[] }>("/api/research"), 3600000, "", "research");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const latest = r.data?.reports[0];

@@ -9,10 +9,41 @@ export class ApiError extends Error {
   }
 }
 
+// The last real answer for each screen, kept in memory only while the app is open. A page you go back to
+// shows it at once, then refreshes it from the server. It is dropped when you sign out.
+const lastGood = new Map<string, unknown>();
+export const screenCache = {
+  get: <T,>(key: string) => lastGood.get(key) as T | undefined,
+  set: (key: string, value: unknown) => {
+    if (value !== null && value !== undefined) lastGood.set(key, value);
+  },
+  clear: () => lastGood.clear(),
+};
+
+// Your name and email, remembered on this device so the app can open without waiting for the server.
+const USER_KEY = "fxai_user";
+export type CachedUser = { name: string; email: string };
+export const savedUser = {
+  get: (): CachedUser | null => {
+    if (typeof window === "undefined") return null;
+    try {
+      const u = JSON.parse(window.localStorage.getItem(USER_KEY) || "null");
+      return u && typeof u.name === "string" && typeof u.email === "string" ? u : null;
+    } catch {
+      return null;
+    }
+  },
+  set: (u: CachedUser) => window.localStorage.setItem(USER_KEY, JSON.stringify({ name: u.name, email: u.email })),
+};
+
 export const token = {
   get: () => (typeof window === "undefined" ? null : window.localStorage.getItem(TOKEN_KEY)),
   set: (t: string) => window.localStorage.setItem(TOKEN_KEY, t),
-  clear: () => window.localStorage.removeItem(TOKEN_KEY),
+  clear: () => {
+    window.localStorage.removeItem(TOKEN_KEY);
+    window.localStorage.removeItem(USER_KEY);
+    lastGood.clear();
+  },
 };
 
 function messageFrom(detail: unknown, fallback: string): { msg: string; code?: string } {

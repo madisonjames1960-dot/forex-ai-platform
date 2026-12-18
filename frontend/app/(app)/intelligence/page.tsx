@@ -7,7 +7,7 @@ import { api, ScanResponse } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 export default function IntelligencePage() {
-  const scan = usePolling(() => api<ScanResponse>("/api/analysis/scan"), 60000);
+  const scan = usePolling(() => api<ScanResponse>("/api/analysis/scan"), 60000, "", "scan");
   const [open, setOpen] = useState<string | null>(null);
   const d = scan.data;
   const totalCands = d?.pairs.reduce((n, p) => n + p.candidates.length, 0) ?? 0;

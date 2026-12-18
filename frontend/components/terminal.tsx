@@ -84,7 +84,7 @@ const REFRESH: Record<string, number> = { M5: 15000, M15: 30000, H1: 60000, H4: 
 export function ChartPanel({ pair, row }: { pair: string; row?: WatchRow }) {
   const [tf, setTf] = useState<(typeof TFS)[number]>("H1");
   const load = useCallback(() => api<CandlesResponse>(`/api/market/candles/${pair}?tf=${tf}&count=300`), [pair, tf]);
-  const { data, error } = usePolling(load, REFRESH[tf], `${pair}-${tf}`);
+  const { data, error } = usePolling(load, REFRESH[tf], `${pair}-${tf}`, "candles");
   const shown = data && data.instrument === pair && data.granularity === tf ? data : null;
   const dp = decimals(pair);
 

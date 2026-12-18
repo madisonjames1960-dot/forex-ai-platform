@@ -19,8 +19,8 @@ export default function PairPage() {
   const [showEma, setShowEma] = useState(true);
   const [showZones, setShowZones] = useState(true);
   const load = useCallback(() => api<CandlesResponse>(`/api/market/candles/${pair}?tf=${tf}&count=300`), [pair, tf]);
-  const { data, error, loading } = usePolling(load, REFRESH[tf], `${pair}-${tf}`);
-  const analysis = usePolling(() => api<PairAnalysis>(`/api/analysis/${pair}`), 60000, pair);
+  const { data, error, loading } = usePolling(load, REFRESH[tf], `${pair}-${tf}`, "candles");
+  const analysis = usePolling(() => api<PairAnalysis>(`/api/analysis/${pair}`), 60000, pair, "pair-analysis");
   const shown = data && data.granularity === tf ? data : null;
   const last = shown?.candles.at(-1);
   const q = shown?.quality;

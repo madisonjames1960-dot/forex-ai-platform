@@ -7,7 +7,7 @@ export const CONTROLS_EVENT = "fx-controls-changed";
 
 // Mode pill + emergency stop, shown on every screen.
 export default function ControlsBar({ compact = false }: { compact?: boolean }) {
-  const s = usePolling(() => api<{ mode: string; new_trades_enabled: boolean; emergency_stop: boolean; broker?: string }>("/api/system/status"), 10000);
+  const s = usePolling(() => api<{ mode: string; new_trades_enabled: boolean; emergency_stop: boolean; broker?: string }>("/api/system/status"), 10000, "", "status");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const refresh = s.refresh;

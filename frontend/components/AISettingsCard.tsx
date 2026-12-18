@@ -5,7 +5,7 @@ import { usePolling } from "@/lib/usePolling";
 import { Badge, Button, Card, Dot, Skeleton } from "./ui";
 
 export default function AISettingsCard() {
-  const s = usePolling(() => api<AIStatus>("/api/ai/status"), 60000);
+  const s = usePolling(() => api<AIStatus>("/api/ai/status"), 60000, "", "ai-status");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const d = s.data;

@@ -33,7 +33,7 @@ function Table({ title, g }: { title: string; g: GroupUsd }) {
 }
 
 export default function AnalyticsPage() {
-  const { data: a, error } = usePolling(() => api<Analytics>("/api/trading/analytics"), 60000);
+  const { data: a, error } = usePolling(() => api<Analytics>("/api/trading/analytics"), 60000, "", "analytics");
   if (error) return <ErrorNote error={error} />;
   if (!a) return <Skeleton className="h-96" />;
   const m = a.metrics;

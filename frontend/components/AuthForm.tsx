@@ -5,9 +5,9 @@ import { Button } from "./ui";
 
 export type Field = { name: string; label: string; type?: string; autoComplete?: string; hint?: string; minLength?: number };
 
-export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmit, footer }: {
+export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmit, footer, notice }: {
   title: string; subtitle: string; fields: Field[]; submitLabel: string;
-  onSubmit: (values: Record<string, string>) => Promise<void>; footer?: React.ReactNode;
+  onSubmit: (values: Record<string, string>) => Promise<void>; footer?: React.ReactNode; notice?: React.ReactNode;
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +32,7 @@ export default function AuthForm({ title, subtitle, fields, submitLabel, onSubmi
         <Logo />
         <h1 className="mt-6 text-xl font-semibold">{title}</h1>
         <p className="mt-1 text-sm text-muted">{subtitle}</p>
+        {notice && <div className="mt-3">{notice}</div>}
         <div className="mt-6 space-y-4">
           {fields.map((f) => (
             <label key={f.name} className="block">
