@@ -19,6 +19,7 @@ from app.market_data.sessions import SESSIONS
 from app.strategies.library import STRATEGIES
 from app.trading import state as st
 from app.trading.cycle import _quotes, run_cycle
+from app.trading.odds import tested_odds
 
 router = APIRouter(tags=["trading"])
 RUNNER_STALE_SECONDS = 180
@@ -109,7 +110,7 @@ def eligible(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         s = STRATEGIES.get(key)
         ok = r.verdict == "promising" and s is not None and s.version == r.version
         out.append({"strategy": key, "strategy_name": s.name if s else key, "instrument": inst, "run_id": r.id,
-                    "verdict": r.verdict, "version": r.version, "eligible": ok,
+                    "verdict": r.verdict, "version": r.version, "eligible": ok, "tested": tested_odds(r),
                     "why_not": None if ok else ("Strategy changed since this test; re-run it." if s and s.version != r.version
                                                  else f"Latest Lab verdict is '{r.verdict}'. Only 'promising' can be paper traded.")})
     out.sort(key=lambda x: (not x["eligible"], x["strategy"], x["instrument"]))

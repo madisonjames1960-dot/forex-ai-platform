@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, decimals, DecisionRow, Eligible, PositionRow, TradingOverview } from "@/lib/api";
+import { api, ApiError, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -165,7 +165,7 @@ export default function TradingPage() {
       </Card>
 
       <Card title="Strategies for paper trading">
-        <p className="mb-3 text-sm text-muted">Only strategy and pair combinations whose latest Lab verdict is <span className="text-up">Promising</span> can be switched on.</p>
+        <p className="mb-3 text-sm text-muted">Only strategy and pair combinations whose latest Lab verdict is <span className="text-up">Promising</span> can be switched on. Win rates come from prices each strategy never saw while it was tuned. R is the amount risked on a trade, so +0.20R means an average gain of a fifth of that.</p>
         {eligible.data?.items.length === 0 && <p className="text-sm text-muted">No Lab results yet. <Link href="/lab" className="text-accent-2 underline">Run a test in the Strategy Lab</Link>.</p>}
         <ul className="divide-y divide-line/60">
           {eligible.data?.items.map((e) => {
@@ -177,6 +177,7 @@ export default function TradingPage() {
                 <span className="min-w-40">{e.strategy_name}</span><span className="text-muted">{e.instrument.replace("_", "/")}</span>
                 <VerdictBadge v={e.verdict} />
                 <Link href={`/lab/runs/${e.run_id}`} className="text-xs text-accent-2 hover:underline">report</Link>
+                {e.tested?.win_rate != null && <span className="w-full text-xs text-muted">{oddsText(e.tested)}</span>}
                 {on && dep && (
                   <label className="flex items-center gap-1 text-xs text-muted">AI review
                     <select value={dep.ai_review} disabled={busy} aria-label="AI review mode"
@@ -210,6 +211,7 @@ export default function TradingPage() {
                 <span className="ml-auto text-xs text-muted">{new Date(x.time).toLocaleString()}</span>
               </button>
               <p className="mt-1 text-xs text-muted">{x.reason}</p>
+              {oddsText(decisionOdds(x)) && <p className="mt-0.5 text-xs text-accent-2">{oddsText(decisionOdds(x))}</p>}
               {openDecision === x.id && x.ai_record && (
                 <div className="mt-2 rounded-lg border border-accent/30 bg-accent/5 p-2.5 text-xs">
                   <p className="font-medium text-accent-2">AI review{x.ai_record.confidence !== undefined ? ` · confidence ${Math.round(x.ai_record.confidence * 100)}%` : ""}</p>

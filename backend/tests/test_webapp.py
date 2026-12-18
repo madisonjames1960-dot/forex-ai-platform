@@ -136,3 +136,14 @@ def test_watchlist_and_risk_usage(client, auth, db, fake):
     run_cycle(db, NOW)
     r = client.get("/api/risk/usage", headers=auth).json()
     assert r["meters"][3]["used"] == 1 and {c["currency"] for c in r["currency_exposure"]} == {"EUR", "USD"}
+
+
+def test_trade_alert_shows_tested_odds(client, auth, db, fake, push):
+    from tests.test_trading import LAB_SUMMARY
+    sent, _ = push
+    subscribe(client, auth)
+    start_paper(client, auth, db, summary=LAB_SUMMARY)
+    run_cycle(db, NOW)
+    notify.after_cycle(db, NOW)
+    opened = [p for p in sent if "opened" in p]
+    assert len(opened) == 1 and "won 52.1% of 140 trades, average +0.21R per trade" in opened[0]

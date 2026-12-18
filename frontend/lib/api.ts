@@ -162,7 +162,20 @@ export type DecisionRow = { id: number; time: string; strategy: string; instrume
   outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
   position_id: number | null; ai_decision: string | null; ai_record: AIRecord | null };
 export type Eligible = { strategy: string; strategy_name: string; instrument: string; run_id: number; verdict: Verdict; version: string;
-  eligible: boolean; why_not: string | null };
+  eligible: boolean; why_not: string | null; tested: TestedOdds | null };
+
+// How a strategy did on a pair in the Lab, on prices it never saw while being tuned (out-of-sample).
+export type TestedOdds = { run_id: number; verdict: Verdict; trades: number; win_rate: number | null; expectancy_r: number | null;
+  profit_factor: number | null; max_drawdown_pct: number | null; from: string | null; to: string | null };
+
+export const decisionOdds = (d: DecisionRow) => (d.proposal?.tested ?? null) as TestedOdds | null;
+
+// One plain line, the same wording as the phone alert.
+export function oddsText(o: TestedOdds | null | undefined): string {
+  if (!o || o.win_rate === null) return "";
+  const avg = o.expectancy_r === null ? "" : `, average ${o.expectancy_r >= 0 ? "+" : ""}${o.expectancy_r.toFixed(2)}R per trade`;
+  return `Tested on unseen prices: won ${o.win_rate}% of ${o.trades} trades${avg}.`;
+}
 export type RiskSettingsT = { risk_per_trade_pct: number; max_daily_loss_pct: number; max_weekly_loss_pct: number; max_drawdown_pct: number;
   max_open_positions: number; max_positions_per_currency: number; min_reward_risk: number; min_stop_pips: number; max_leverage: number;
   block_when_calendar_unknown: boolean; allowed_sessions: string[]; updated_at?: string | null; updated_by?: string | null };

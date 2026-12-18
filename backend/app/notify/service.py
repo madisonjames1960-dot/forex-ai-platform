@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.db.models import Decision, NotificationLog, NotificationSettings, Position, PushSubscription
 from app.trading import state as st
+from app.trading.odds import odds_text
 
 log = logging.getLogger("notify")
 KINDS = ("trade_opened", "trade_closed", "risk_alerts", "ai_vetoes")
@@ -92,7 +93,8 @@ def after_cycle(db: Session, started_at: datetime) -> int:
                 where = "SIMULATED" if p.simulated else "OANDA practice"
                 n += send(db, "trade_opened", f"open:{p.id}",
                           f"{'Buy' if p.direction == 1 else 'Sell'} {_pair(p.instrument)} opened",
-                          f"{p.units:,} units at {float(p.entry_price)} ({where}). Stop {float(p.stop)}, target {p.target and float(p.target)}.")
+                          f"{p.units:,} units at {float(p.entry_price)} ({where}). Stop {float(p.stop)}, target {p.target and float(p.target)}."
+                          + (f" {odds}" if (odds := odds_text((d.proposal or {}).get("tested"))) else ""))
         elif d.outcome in ("ai_rejected", "ai_wait"):
             n += send(db, "ai_vetoes", f"ai:{d.id}", f"AI blocked {_pair(d.instrument)} {d.strategy}",
                       (d.ai_record or {}).get("reasoning") or (d.ai_record or {}).get("error") or d.reason)

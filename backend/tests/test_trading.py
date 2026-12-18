@@ -67,9 +67,10 @@ def db():
     s.close()
 
 
-def promising_run(db, strategy="always", inst="EUR_USD", verdict="promising", version="1.0"):
+def promising_run(db, strategy="always", inst="EUR_USD", verdict="promising", version="1.0", summary=None):
     r = BacktestRun(job_id=1, strategy=strategy, version=version, instrument=inst, timeframe="H1",
-                    period_start=NOW - timedelta(days=900), period_end=NOW, params={}, costs={}, verdict=verdict, summary={})
+                    period_start=NOW - timedelta(days=900), period_end=NOW, params={}, costs={}, verdict=verdict,
+                    summary=summary or {})
     db.add(r)
     db.commit()
     return r
@@ -82,8 +83,8 @@ def allow_unknown_calendar(client, auth):
     assert r.status_code == 200 and "block_when_calendar_unknown" in r.json()["loosened"]
 
 
-def start_paper(client, auth, db):
-    promising_run(db)
+def start_paper(client, auth, db, summary=None):
+    promising_run(db, summary=summary)
     assert client.post("/api/trading/deployments", headers=auth, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
     allow_unknown_calendar(client, auth)
     assert client.post("/api/system/mode", headers=auth, json={"mode": "paper"}).json()["new_trades_enabled"] is True
@@ -212,3 +213,33 @@ def test_trading_day_boundaries():
     assert st.day_start(datetime(2026, 12, 16, 21, 59, tzinfo=timezone.utc)) == datetime(2026, 12, 15, 22, 0, tzinfo=timezone.utc)
     assert st.day_start(datetime(2026, 12, 16, 22, 1, tzinfo=timezone.utc)) == datetime(2026, 12, 16, 22, 0, tzinfo=timezone.utc)
     assert st.week_start(datetime(2026, 12, 16, 12, tzinfo=timezone.utc)) == datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc)
+
+
+# In-sample numbers look better on purpose: the signal must show only the unseen-data (out-of-sample) results.
+LAB_SUMMARY = {"split_time": "2025-06-01T00:00:00+00:00",
+               "in_sample": {"trades": 300, "win_rate": 71.0, "expectancy_r": 0.9, "profit_factor": 3.1, "max_drawdown_pct": 4.0},
+               "out_of_sample": {"trades": 140, "win_rate": 52.1, "expectancy_r": 0.21, "profit_factor": 1.4,
+                                 "max_drawdown_pct": 9.5}}
+
+
+def test_signal_carries_tested_odds_from_unseen_data(client, auth, db, fake):
+    start_paper(client, auth, db, summary=LAB_SUMMARY)
+    run_cycle(db, NOW)
+    d = db.scalars(select(Decision)).one()
+    t = d.proposal["tested"]
+    assert t["trades"] == 140 and t["win_rate"] == 52.1 and t["expectancy_r"] == 0.21 and t["profit_factor"] == 1.4
+    assert t["from"] == LAB_SUMMARY["split_time"]
+    row = client.get("/api/trading/decisions", headers=auth).json()["items"][0]
+    assert row["proposal"]["tested"]["win_rate"] == 52.1
+    item = client.get("/api/trading/eligible", headers=auth).json()["items"][0]
+    assert item["tested"]["win_rate"] == 52.1 and item["tested"]["trades"] == 140
+
+
+def test_tested_odds_text_and_missing_data():
+    from types import SimpleNamespace
+    from app.trading.odds import odds_text, tested_odds
+    assert tested_odds(None) is None
+    no_trades = SimpleNamespace(id=1, verdict="insufficient_trades", period_end=NOW, summary={"out_of_sample": {"trades": 0}})
+    assert tested_odds(no_trades) is None and odds_text(None) == ""
+    run = SimpleNamespace(id=2, verdict="promising", period_end=NOW, summary=LAB_SUMMARY)
+    assert odds_text(tested_odds(run)) == "Tested on unseen prices: won 52.1% of 140 trades, average +0.21R per trade."

@@ -133,6 +133,13 @@ def manage_positions(db: Session, broker: PaperBroker, quotes: dict, now: dateti
     return notes
 
 
+def _tested(db, dep) -> dict | None:
+    """The Lab results (unseen-data part) of the test that allowed this strategy on this pair."""
+    from app.db.models import BacktestRun
+    from app.trading.odds import tested_odds
+    return tested_odds(db.get(BacktestRun, dep.backtest_run_id))
+
+
 def _record(db, dep, bar_time, sig, outcome, reason, proposal, checks, position_id=None, ai_decision=None, ai_record=None):
     db.add(Decision(strategy=dep.strategy, instrument=dep.instrument, bar_time=bar_time, direction=sig.direction,
                     outcome=outcome, reason=reason, proposal=proposal, checks=checks, position_id=position_id,
@@ -214,7 +221,8 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy)
         result = evaluate(prop, quote, acct_state, lim, st.controls(st.system_state(db), broker_ok, broker_note), mkt)
         proposal = {"stop": sig.stop, "target": sig.target, "reason": sig.reason, "max_bars": sig.max_bars,
-                    "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd}
+                    "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd,
+                    "tested": _tested(db, dep)}
         if not result.approved:
             _record(db, dep, bar_time, sig, "rejected", result.summary(), proposal, result.checks)
             continue

@@ -3,7 +3,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import {
-  api, ApiError, CalendarResponse, CandlesResponse, decimals, DecisionRow, PaperAccountInfo, PositionRow, RiskUsage,
+  api, ApiError, CalendarResponse, CandlesResponse, decimals, decisionOdds, DecisionRow, oddsText, PaperAccountInfo, PositionRow, RiskUsage,
   SessionsResponse, WatchRow,
 } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
@@ -283,6 +283,7 @@ export function TerminalTabs({ positions, posError }: { positions: PositionRow[]
                     <span>{pairName(d.instrument)}</span>
                     <Badge tone={o.tone}>{o.text}</Badge>
                     <span className="w-full text-xs text-muted sm:w-auto sm:flex-1">{d.strategy} · {d.reason}</span>
+                    {oddsText(decisionOdds(d)) && <span className="w-full text-xs text-accent-2">{oddsText(decisionOdds(d))}</span>}
                   </li>
                 );
               })}
