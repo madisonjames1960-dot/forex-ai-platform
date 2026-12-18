@@ -1,3 +1,4 @@
+import os
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -32,7 +33,8 @@ _first_request = True
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if get_settings().auto_migrate:
+    # Preview builds share the live database, so only the live (production) build may change its tables.
+    if get_settings().auto_migrate and os.environ.get("VERCEL_ENV", "production") == "production":
         try:
             from app.db.migrate import upgrade_head
             upgrade_head()
