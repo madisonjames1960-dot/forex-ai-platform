@@ -1,4 +1,8 @@
-"""Finance Calendar adapter (https://www.financecalendar.com/api/reference/).
+"""Economic calendar adapters.
+
+1. Forex Factory weekly feed (the default): free, no key, this week's events (Sunday to Saturday) with
+   High/Medium/Low impact. Personal use. Fetched gently (every few hours) because it is a free feed.
+2. Finance Calendar (https://www.financecalendar.com/api/reference/), used when CALENDAR_PROVIDER=financecalendar.
 
 Free Developer plan: /calendar covers UTC today..today+6, max 20 records per response,
 up to 3 countries per request, 10 calls/day, 100/month. Personal/internal use only;
@@ -97,6 +101,7 @@ def parse_events(payload) -> tuple[list[Event], int, bool]:
 
 class FinanceCalendarClient:
     name = "financecalendar"
+    calls_per_refresh = CALLS_PER_REFRESH
 
     def __init__(self, api_key: str, transport: httpx.BaseTransport | None = None):
         if not api_key:
@@ -121,3 +126,86 @@ class FinanceCalendarClient:
             return r.json()
         except ValueError:
             raise CalendarError("Calendar sent a response that is not valid JSON.")
+
+    def fetch_events(self, now: datetime) -> tuple[list[Event], int, bool]:
+        events, skipped, truncated = [], 0, False
+        for batch in COUNTRY_BATCHES:
+            ev, sk, tr = parse_events(self.fetch(batch, now.date()))
+            events += ev
+            skipped += sk
+            truncated |= tr
+        return events, skipped, truncated
+
+    def window(self, now: datetime, events: list[Event]) -> tuple[datetime, datetime]:
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return start, start + timedelta(days=7)
+
+
+# ---------- Forex Factory weekly feed ----------
+
+FF_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+FF_CURRENCIES = {"USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD", "CNY"}
+
+
+def parse_ff(payload) -> tuple[list[Event], int]:
+    """Forex Factory events look like {"title", "country": "USD", "date": "2026-12-14T08:30:00-05:00",
+    "impact": "High", "forecast", "previous"}. "country" is a currency code. Holidays are kept as
+    all-day, low-impact events (they never block trades). Anything unclear is skipped, never guessed."""
+    if not isinstance(payload, list):
+        return [], 0
+    out, skipped = [], 0
+    for raw in payload:
+        if not isinstance(raw, dict):
+            skipped += 1
+            continue
+        title = str(raw.get("title") or "").strip()
+        ccy = str(raw.get("country") or "").strip().upper()
+        impact = str(raw.get("impact") or "").strip().lower()
+        all_day = impact == "holiday"
+        if all_day:
+            impact = "low"
+        try:
+            when = datetime.fromisoformat(str(raw.get("date") or ""))
+        except ValueError:
+            when = None
+        if not title or ccy not in FF_CURRENCIES or impact not in ("high", "medium", "low") \
+                or when is None or when.tzinfo is None:
+            skipped += 1
+            continue
+        when = when.astimezone(timezone.utc)
+        ext = hashlib.sha1(f"ff|{title}|{ccy}|{when.isoformat()}".encode()).hexdigest()[:24]
+        out.append(Event(ext, title[:255], ccy[:8], ccy[:8], when, impact, all_day))
+    return out, skipped
+
+
+class ForexFactoryClient:
+    name = "forexfactory"
+    calls_per_refresh = 1
+
+    def __init__(self, transport: httpx.BaseTransport | None = None):
+        self._client = httpx.Client(timeout=15.0, transport=transport, follow_redirects=False,
+                                    headers={"Accept": "application/json", "User-Agent": "forex-ai-platform/1.0"})
+
+    def fetch_events(self, now: datetime) -> tuple[list[Event], int, bool]:
+        try:
+            r = self._client.get(FF_URL)
+        except httpx.HTTPError:
+            raise CalendarError("Could not reach the Forex Factory calendar.")
+        if r.status_code == 429:
+            raise CalendarError("Forex Factory asked to slow down (429). Trying again later.")
+        if r.status_code >= 400:
+            raise CalendarError(f"Forex Factory calendar error {r.status_code}.")
+        try:
+            payload = r.json()
+        except ValueError:
+            raise CalendarError("Forex Factory sent a response that is not valid JSON.")
+        if not isinstance(payload, list):
+            raise CalendarError("Forex Factory sent an unexpected calendar format.")
+        events, skipped = parse_ff(payload)
+        if not events:
+            raise CalendarError("Forex Factory sent an empty calendar.")
+        return events, skipped, False
+
+    def window(self, now: datetime, events: list[Event]) -> tuple[datetime, datetime]:
+        """The feed is one whole week: replace exactly the span it covers."""
+        return min(e.time for e in events), max(e.time for e in events) + timedelta(seconds=1)

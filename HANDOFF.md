@@ -8,8 +8,10 @@ Plan doc (owner has it): "AI Forex Trading Platform — Architecture and Roadmap
 - Pairs: 7 majors (EUR_USD, GBP_USD, USD_JPY, AUD_USD, USD_CAD, USD_CHF, NZD_USD).
 - **Free tiers only.** Hosting: Vercel (frontend) + Render free (backend) + Neon free (Postgres). No Redis
   (use a Postgres job queue when background jobs are needed). AI = Google Gemini free key (Phase 5).
-- Economic calendar: Finance Calendar **Free Developer** plan (personal use; 10 calls/day, 100/month, today..+6 days,
-  max 20 records per response, max 3 countries per request). Selling the platform later would need a paid plan.
+- Economic calendar (Dec 18, owner's pick): **Forex Factory weekly feed** (free, no key, personal use; this week's
+  events with High/Medium/Low impact; read every 3 hours; news risk counts as unknown if not read for 26 hours).
+  Finance Calendar stays available with CALENDAR_PROVIDER=financecalendar + FINANCE_CALENDAR_API_KEY.
+  Selling the platform later would need a licensed calendar.
 - Render free sleeps, so the always-on price-watching worker (Phase 4+) runs on the owner's Windows PC during
   paper trading; it moves to a paid always-on host only before live trading.
 - Owner wants a **chat screen like Workflux's command center** (Phase 5): ask questions, explain trades,
@@ -180,8 +182,7 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
   OANDA_ACCOUNT_ID (OANDA v20 demo account). After any env change, redeploy forex-ai-api.
 - Owner account created via /setup on Dec 17. OWNER_SETUP_KEY now does nothing (setup only works with no user).
 - Verified live: /api/health ok, setup-status, setup page, no runtime errors.
-- Calendar: owner skipped for now (Finance Calendar offered him no Free Developer plan). FINANCE_CALENDAR_API_KEY
-  unset; find another free calendar later.
+- Calendar: Forex Factory weekly feed live since Dec 18 (default CALENDAR_PROVIDER=forexfactory, no env var needed).
 
 ### Still to do by the owner
 1. Check live prices on Overview (OANDA practice) and Settings tests (AI, OANDA).

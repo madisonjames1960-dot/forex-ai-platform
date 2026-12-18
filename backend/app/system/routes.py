@@ -3,6 +3,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.auth.deps import get_current_user
+from app.calendar import service as calendar
 from app.core.config import get_settings
 from app.db.models import AuditLog, SystemState, User
 from app.db.session import get_db
@@ -39,7 +40,7 @@ def status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
         "live_trading_available": False,  # unlocked only in Phase 7
         "data_provider": {"name": "oanda", "configured": s.oanda_configured, "environment": s.oanda_environment},
         "ai": {"provider": "gemini", "configured": bool(s.gemini_api_key), "model": s.gemini_model},
-        "economic_calendar": {"name": "financecalendar", "configured": bool(s.finance_calendar_api_key)},
+        "economic_calendar": {"name": calendar.provider_name(), "configured": calendar.configured()},
         "database": "ok",
     }
 

@@ -9,7 +9,7 @@ import pytest
 from app.analysis import conditions, scanner
 from app.analysis.service import analyse_frame, clear_cache
 from app.calendar import service as cal
-from app.calendar.provider import FinanceCalendarClient, parse_events
+from app.calendar.provider import FinanceCalendarClient, ForexFactoryClient, parse_events, parse_ff
 from app.db.session import get_db
 from app.market_data import service as market
 from app.market_data.adapters.oanda import OandaAdapter
@@ -93,6 +93,70 @@ def test_refresh_error_recorded(db):
 def test_calendar_not_configured(client, auth):
     body = client.get("/api/calendar", headers=auth).json()
     assert body["configured"] is False and body["refresh"]["reason"] == "not_configured" and body["events"] == []
+
+
+def ff_event(title, ccy, date, impact="High"):
+    return {"title": title, "country": ccy, "date": date, "impact": impact, "forecast": "", "previous": ""}
+
+
+def test_parse_forex_factory_feed():
+    ev, skipped = parse_ff([
+        ff_event("CPI m/m", "CAD", "2026-12-14T08:30:00-05:00"),
+        ff_event("Bank Holiday", "JPY", "2026-12-14T00:00:00-05:00", "Holiday"),
+        ff_event("OPEC Meeting", "All", "2026-12-14T09:00:00-05:00", "Medium"),  # skipped: not a currency
+        ff_event("No zone", "USD", "2026-12-14T09:00:00"),                        # skipped: time zone unknown
+        ff_event("Odd", "USD", "2026-12-14T09:00:00-05:00", "Huge"),             # skipped: unknown impact
+        "not an event",                                                          # skipped
+    ])
+    assert [e.title for e in ev] == ["CPI m/m", "Bank Holiday"] and skipped == 4
+    assert ev[0].currency == "CAD" and ev[0].impact == "high" and ev[0].time == datetime(2026, 12, 14, 13, 30, tzinfo=timezone.utc)
+    assert ev[1].all_day and ev[1].impact == "low"  # holidays never block trades
+
+
+def ff_transport(calls, feed, status=200):
+    def handler(req: httpx.Request):
+        assert req.url.host == "nfs.faireconomy.media" and req.url.path == "/ff_calendar_thisweek.json"
+        calls.append(1)
+        return httpx.Response(status, json=feed() if callable(feed) else feed)
+    return httpx.MockTransport(handler)
+
+
+def test_forex_factory_refresh_blocks_news_and_replaces_the_week(db):
+    calls, feed = [], {"v": [ff_event("FOMC Statement", "USD", "2026-12-16T09:15:00-05:00"),
+                             ff_event("German Ifo", "EUR", "2026-12-16T04:00:00-05:00", "Medium")]}
+    cal.set_client(ForexFactoryClient(transport=ff_transport(calls, lambda: feed["v"])))
+    r = cal.refresh(db, NOW)
+    assert r["refreshed"] and r["events"] == 2 and len(calls) == 1
+    risk = cal.event_risk(db, ["EUR", "USD"], NOW)  # FOMC at 14:15 UTC, 15 minutes away
+    assert risk["known"] and [b["title"] for b in risk["blocking"]] == ["FOMC Statement"]
+    assert cal.event_risk(db, ["GBP", "JPY"], NOW)["blocking"] == []
+    assert cal.refresh(db, NOW + timedelta(hours=1))["reason"] == "fresh" and len(calls) == 1
+    # The release moves: the next refresh (3 hours later) replaces the week, so the old time disappears.
+    feed["v"] = [ff_event("FOMC Statement", "USD", "2026-12-17T09:15:00-05:00"),
+                 ff_event("German Ifo", "EUR", "2026-12-14T04:00:00-05:00", "Medium")]
+    assert cal.refresh(db, NOW + timedelta(hours=3))["refreshed"] and len(calls) == 2
+    assert cal.event_risk(db, ["USD"], NOW)["blocking"] == []
+    assert [e["title"] for e in cal.upcoming(db, NOW, 7)] == ["FOMC Statement"]
+
+
+def test_forex_factory_errors_and_stale_data(db):
+    calls = []
+    cal.set_client(ForexFactoryClient(transport=ff_transport(calls, [])))
+    r = cal.refresh(db, NOW)
+    assert r["reason"] == "error" and "empty" in r["message"]
+    assert cal.event_risk(db, ["USD"], NOW)["known"] is False  # never read -> news unknown -> trades blocked
+    cal.set_client(ForexFactoryClient(transport=ff_transport(calls, {"error": "x"}, status=429)))
+    assert cal.refresh(db, NOW + timedelta(minutes=10))["reason"] == "backoff"
+    assert "slow down" in cal.refresh(db, NOW + timedelta(minutes=61))["message"]
+    cal.set_client(ForexFactoryClient(transport=ff_transport(calls, [ff_event("CPI", "USD", "2026-12-17T08:30:00-05:00")])))
+    assert cal.refresh(db, NOW + timedelta(hours=2, minutes=5))["refreshed"]
+    assert cal.event_risk(db, ["USD"], NOW + timedelta(hours=3))["known"] is True
+    assert cal.event_risk(db, ["USD"], NOW + timedelta(hours=29))["known"] is False  # stale after 26 hours
+
+
+def test_forex_factory_is_the_default_calendar():
+    from app.core.config import Settings
+    assert Settings.model_fields["calendar_provider"].default == "forexfactory"
 
 
 # ---------- analysis on generated candles ----------

@@ -5,12 +5,14 @@ import { api, ApiError, CalendarResponse } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const CCYS = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"];
+const SOURCE: Record<string, string> = { forexfactory: "Forex Factory weekly calendar (free, this week's events)",
+  financecalendar: "Finance Calendar" };
 const REASON: Record<string, string> = {
-  fresh: "Up to date (refreshes once a day to stay inside the free plan).",
-  budget: "Daily or monthly free limit reached. Showing stored events.",
+  fresh: "Up to date. The app checks for changes every few hours.",
+  budget: "Today's check limit is reached. Showing stored events.",
   not_configured: "Not connected.",
   error: "Last refresh failed.",
-  backoff: "Last refresh failed; waiting an hour before trying again to protect the free limit.",
+  backoff: "Last refresh failed; trying again in an hour.",
 };
 
 function when(iso: string) {
@@ -41,29 +43,31 @@ export default function CalendarPage() {
   };
 
   const groups: Record<string, CalendarResponse["events"]> = {};
-  d?.events.forEach((e) => { (groups[when(e.time).day] ||= []).push(e); });
+  // High and medium impact only; low-impact releases rarely move prices.
+  d?.events.filter((e) => e.impact !== "low" || e.all_day).forEach((e) => { (groups[when(e.time).day] ||= []).push(e); });
 
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-semibold">Economic Calendar</h1>
-        <p className="text-sm text-muted">High-impact releases for the next 7 days, in your local time. Pairs are marked &quot;stand aside&quot; 30 minutes either side of these.</p>
+        <p className="text-sm text-muted">High and medium impact releases, in your local time. No trade opens 30 minutes either side of a high-impact release for that currency.</p>
       </div>
       {cal.error && <ErrorNote error={cal.error} />}
 
       {d && !d.configured && (
         <Card title="Not connected">
-          <p className="text-sm text-muted">Get a free developer key at financecalendar.com/api, then add it to the backend as <code className="text-ink">FINANCE_CALENDAR_API_KEY</code> (Vercel → forex-ai-api → Settings → Environment Variables) and redeploy. Until then, news risk shows as unknown.</p>
+          <p className="text-sm text-muted">The calendar is switched off on the server (CALENDAR_PROVIDER). Until it is on, news risk shows as unknown and no trade can open.</p>
         </Card>
       )}
 
       {d?.configured && (
         <Card title="Source" right={<Button variant="ghost" onClick={refresh} disabled={busy}>{busy ? "Refreshing..." : "Refresh now"}</Button>}>
           <div className="space-y-1 text-sm">
+            <p className="font-medium">{SOURCE[d.usage.provider] ?? d.usage.provider}</p>
             <p>{d.refresh.refreshed ? "Just refreshed." : REASON[d.refresh.reason || ""] ?? ""}{(d.refresh.reason === "error" || d.refresh.reason === "backoff") && d.refresh.message ? ` ${d.refresh.message}` : ""}</p>
             {d.refresh.truncated && <p className="text-warn">The provider cut off part of the list (free plan returns 20 events per request).</p>}
             {(d.refresh.skipped ?? 0) > 0 && <p className="text-warn">{d.refresh.skipped} event(s) skipped because their time or impact was unclear.</p>}
-            <p className="text-xs text-muted">Free plan use: {d.usage.calls_today}/{d.usage.daily_limit} today · {d.usage.calls_this_month}/{d.usage.monthly_limit} this month{d.usage.last_success_at ? ` · last update ${new Date(d.usage.last_success_at).toLocaleString()}` : ""}</p>
+            <p className="text-xs text-muted">Checks today: {d.usage.calls_today}/{d.usage.daily_limit}{d.usage.last_success_at ? ` · last update ${new Date(d.usage.last_success_at).toLocaleString()}` : ""}</p>
             {msg && <p className="text-accent-2">{msg}</p>}
           </div>
         </Card>
@@ -77,7 +81,7 @@ export default function CalendarPage() {
                 className={`rounded-lg border px-3 py-1 text-xs ${ccy === c ? "border-accent bg-accent/15 text-accent-2" : "border-line text-muted hover:text-ink"}`}>{c ?? "All"}</button>
             ))}
           </div>
-          {Object.keys(groups).length === 0 && <p className="text-sm text-muted">No high-impact events stored for this period.</p>}
+          {Object.keys(groups).length === 0 && <p className="text-sm text-muted">No high or medium impact events stored for this period.</p>}
           <div className="space-y-4">
             {Object.entries(groups).map(([day, evs]) => (
               <div key={day}>
@@ -88,7 +92,8 @@ export default function CalendarPage() {
                       <span className="num w-[4.5rem] shrink-0 whitespace-nowrap text-muted">{e.all_day ? "All day" : when(e.time).time}</span>
                       <Badge tone="accent">{e.currency}</Badge>
                       <span className="flex-1">{e.title}</span>
-                      {e.minutes_away >= -30 && e.minutes_away <= 30 && <Badge tone="down">Now</Badge>}
+                      {!e.all_day && <Badge tone={e.impact === "high" ? "down" : "warn"}>{e.impact === "high" ? "High" : "Medium"}</Badge>}
+                      {e.impact === "high" && !e.all_day && e.minutes_away >= -30 && e.minutes_away <= 30 && <Badge tone="down">Now</Badge>}
                     </li>
                   ))}
                 </ul>

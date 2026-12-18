@@ -61,9 +61,9 @@ export default function SettingsPage() {
       <Card title="Economic calendar">
         {!s ? <Skeleton className="h-10" /> : (
           <div className="space-y-2 text-sm">
-            <div className="flex items-center gap-2"><Dot on={s.economic_calendar.configured} /><p className="font-medium">Finance Calendar (free developer plan)</p>
-              {s.economic_calendar.configured ? <Badge tone="up">Key set</Badge> : <Badge tone="warn">Not connected</Badge>}</div>
-            <p className="text-muted">Add <code className="text-ink">FINANCE_CALENDAR_API_KEY</code> on the server. The free plan is for personal use and allows 100 requests a month, so the app refreshes once a day.</p>
+            <div className="flex items-center gap-2"><Dot on={s.economic_calendar.configured} /><p className="font-medium">{s.economic_calendar.name === "forexfactory" ? "Forex Factory weekly calendar" : s.economic_calendar.name === "financecalendar" ? "Finance Calendar" : "Off"}</p>
+              {s.economic_calendar.configured ? <Badge tone="up">Connected</Badge> : <Badge tone="warn">Not connected</Badge>}</div>
+            <p className="text-muted">Free, no key needed. The app reads this week&apos;s events every few hours and blocks new trades 30 minutes either side of high-impact news. If the calendar can&apos;t be read for 26 hours, news risk counts as unknown and no trade opens. See the events on the <a href="/calendar" className="text-accent-2 underline">Calendar</a> page.</p>
           </div>
         )}
       </Card>

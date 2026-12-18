@@ -28,7 +28,12 @@ class Settings(BaseSettings):
     oanda_account_id: str = ""
     oanda_environment: str = "practice"  # practice | live
 
-    # Economic calendar (Finance Calendar, Free Developer plan: 10 calls/day, 100/month, today..+6 days)
+    # Economic calendar. "forexfactory" (default): free weekly feed, no key. "financecalendar": needs
+    # FINANCE_CALENDAR_API_KEY (Free Developer plan: 10 calls/day, 100/month, today..+6 days). "none": off.
+    calendar_provider: str = "forexfactory"
+    ff_refresh_hours: float = 3.0  # gentle on a free feed; the week's list rarely changes
+    ff_daily_limit: int = 24
+    calendar_stale_hours: float = 26.0  # older than this, news risk counts as unknown (trades blocked)
     finance_calendar_api_key: str = ""
     calendar_refresh_hours: float = 20.0
     calendar_daily_limit: int = 10

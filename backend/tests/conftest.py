@@ -14,6 +14,7 @@ os.environ.update({
     "FRONTEND_ORIGINS": "http://localhost:3000",
     "RUN_WORKER": "false",
     "GEMINI_API_KEY": "",
+    "CALENDAR_PROVIDER": "none",  # tests never call the real calendar; calendar tests inject a fake client
     "AUTO_MIGRATE": "false",
     "CRON_SECRET": "",
     "VAPID_PUBLIC_KEY": "",

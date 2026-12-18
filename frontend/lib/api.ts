@@ -108,7 +108,7 @@ export type ScanRow = { instrument: string; alignment: string; summary: string; 
   regime_h4: string | null; volatility_h1: string | null; conditions: Conditions; candidates: Candidate[] };
 export type ScanResponse = { generated_at: string; pairs: ScanRow[]; disclaimer: string; calendar_connected: boolean };
 export type CalendarResponse = { configured: boolean; refresh: { refreshed: boolean; reason?: string; message?: string; events?: number; skipped?: number; truncated?: boolean };
-  usage: { calls_today: number; daily_limit: number; calls_this_month: number; monthly_limit: number; last_success_at: string | null; last_error: string | null };
+  usage: { provider: string; calls_today: number; daily_limit: number; calls_this_month: number; monthly_limit: number; last_success_at: string | null; last_error: string | null };
   events: CalEvent[]; server_time: string };
 
 // ---- Phase 3: Strategy Lab ----
