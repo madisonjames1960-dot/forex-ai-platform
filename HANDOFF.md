@@ -122,7 +122,7 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
   OANDA practice with ONE strategy, tiny risk (0.1%), and watch the first order appear in the OANDA app with
   the same stop/target, then run a cycle and confirm "Last healthy check" updates.
 
-## WEB APP ON VERCEL (IN PROGRESS: deploy) — owner's choices
+## WEB APP ON VERCEL (LIVE, Dec 17 2026) — owner's choices
 - Host EVERYTHING free on Vercel: Next.js frontend project + FastAPI backend project (Python serverless).
   Database: Neon (free) added via Vercel dashboard Storage -> Neon, linked to the backend project.
   NOT Render (owner's Render workspace already has 12 free services sharing 750 hours) and NOT Supabase
@@ -168,19 +168,26 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
 - Lab: `lib/useJobDriver.ts` calls POST /api/jobs/work one at a time (5 s pause) while a job is active and the
   page is visible.
 
-### Deploy: TODO
-1. Push to GitHub. Create Vercel project `forex-ai-api` (root `backend`, framework FastAPI, function timeout
-   300 s) and `forex-ai` (root `frontend`, Next.js, env API_ORIGIN = API project URL).
-2. Owner: Vercel dashboard -> Storage -> Create Neon (free) -> connect to `forex-ai-api` (sets DATABASE_URL;
-   prefer the pooled URL). Owner must never paste secrets in chat.
-3. Env on forex-ai-api: JWT_SECRET (random 48+ chars), OWNER_SETUP_KEY (random; give to owner privately, remove
-   after setup), FRONTEND_ORIGINS (frontend URL), CRON_SECRET (random), VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY,
-   VAPID_SUBJECT=mailto:<owner email>, ENVIRONMENT=production, OANDA_API_TOKEN / OANDA_ACCOUNT_ID /
-   OANDA_ENVIRONMENT=practice, GEMINI_API_KEY, FINANCE_CALENDAR_API_KEY (owner adds his own keys).
-4. Owner: cron-job.org free account -> job every 5 min -> POST https://<api>/api/cron/tick, header
-   Authorization: Bearer <CRON_SECRET>.
-5. Verify live: /api/health, setup page creates owner, login, Settings tests (OANDA, AI, calendar, alerts),
-   install on phone (Add to Home Screen), test alert arrives.
+### Deploy: DONE (Dec 17 2026)
+- Website: https://forex-ai-drab.vercel.app (Vercel project `forex-ai`, root `frontend`, env API_ORIGIN).
+  (forex-ai.vercel.app belonged to another account.)
+- Backend: https://forex-ai-api.vercel.app (Vercel project `forex-ai-api`, root `backend`, FastAPI, 300 s).
+  Both projects deploy from GitHub main on every push.
+- Neon database `neon-camel-kite` connected to forex-ai-api (sets DATABASE_URL and POSTGRES_* vars).
+- Env on forex-ai-api: ENVIRONMENT=production, OANDA_ENVIRONMENT=practice, FRONTEND_ORIGINS and
+  VAPID_SUBJECT = the website URL. The owner made and added himself (Production only): JWT_SECRET,
+  OWNER_SETUP_KEY, CRON_SECRET, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, GEMINI_API_KEY, OANDA_API_TOKEN,
+  OANDA_ACCOUNT_ID (OANDA v20 demo account). After any env change, redeploy forex-ai-api.
+- Owner account created via /setup on Dec 17. OWNER_SETUP_KEY now does nothing (setup only works with no user).
+- Verified live: /api/health ok, setup-status, setup page, no runtime errors.
+- Calendar: owner skipped for now (Finance Calendar offered him no Free Developer plan). FINANCE_CALENDAR_API_KEY
+  unset; find another free calendar later.
+
+### Still to do by the owner
+1. Check live prices on Overview (OANDA practice) and Settings tests (AI, OANDA).
+2. Install on phone, turn on alerts in Settings, send a test alert.
+3. cron-job.org free job every 5 min: POST https://forex-ai-api.vercel.app/api/cron/tick,
+   header Authorization: Bearer <CRON_SECRET>. Test run must return 200.
 
 ## Later: Phase 7 — Controlled live deployment (only after weeks of clean practice trading)
 1. Live unlock flow on Settings: requires ALL of: OANDA live credentials in env (separate OANDA_LIVE_* vars),
