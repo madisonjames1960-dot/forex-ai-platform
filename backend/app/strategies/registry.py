@@ -37,7 +37,7 @@ def get(db: Session, key: str) -> Strategy | None:
     cid = custom_id(key)
     if cid is None:
         return None
-    row = db.get(CustomStrategy, cid)
+    row = db.scalar(select(CustomStrategy).where(CustomStrategy.id == cid))
     if row is None or row.status != "approved":
         return None
     return build(row)
@@ -52,7 +52,7 @@ def name_of(db: Session, key: str) -> str:
     if key in STRATEGIES:
         return STRATEGIES[key].name
     cid = custom_id(key)
-    row = db.get(CustomStrategy, cid) if cid is not None else None
+    row = db.scalar(select(CustomStrategy).where(CustomStrategy.id == cid)) if cid is not None else None
     return row.name if row else key
 
 

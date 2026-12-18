@@ -85,7 +85,7 @@ def test_daily_call_cap(db):
         llm.set_client(FakeLLM([LLMResponse("a"), LLMResponse("b"), LLMResponse("c")]))
         llm.call(db, "s", [])
         llm.call(db, "s", [])
-        with pytest.raises(LLMError, match="Daily AI call limit"):
+        with pytest.raises(LLMError, match="daily AI limit"):
             llm.call(db, "s", [])
         assert llm.usage_today(db)["calls"] == 2
     finally:

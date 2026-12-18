@@ -65,7 +65,8 @@ def setup(body: SetupIn, request: Request, db: Session = Depends(get_db)):
     if not hmac.compare_digest(body.setup_key.encode(), s.owner_setup_key.encode()):
         audit(db, "anonymous", "auth.setup_rejected", ip=client_ip(request))
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Setup key is wrong.")
-    user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password), role="owner")
+    user = User(name=body.name.strip(), email=body.email.lower(), password_hash=hash_password(body.password), role="owner",
+                email_verified_at=datetime.now(timezone.utc))
     db.add(user)
     db.commit()
     audit(db, user.email, "auth.owner_created", ip=client_ip(request))

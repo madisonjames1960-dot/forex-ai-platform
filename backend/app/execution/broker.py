@@ -64,7 +64,8 @@ class PaperBroker(Broker):
         pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
         exit_cost = usd(pos.instrument, (float(pos.entry_spread) / 2 + self.slippage_pips * pip_size(pos.instrument)) * pos.units, price)
         pos.cost_usd = round(float(pos.cost_usd) + exit_cost, 2)
-        acct = self.db.get(PaperAccount, 1)
+        from app.trading.state import paper_account
+        acct = paper_account(self.db)
         acct.balance = round(float(acct.balance) + pnl, 2)
         self.db.commit()
         return pos

@@ -46,7 +46,11 @@ def status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
 
 
 @router.get("/api/system/audit")
-def audit_log(limit: int = 50, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    rows = db.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(min(max(limit, 1), 200))).all()
+def audit_log(limit: int = 50, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The owner sees the whole platform's log; everyone else sees only their own actions."""
+    q = select(AuditLog).order_by(AuditLog.id.desc()).limit(min(max(limit, 1), 200))
+    if user.role != "owner":
+        q = q.where(AuditLog.actor == user.email)
+    rows = db.scalars(q).all()
     return {"items": [{"id": r.id, "actor": r.actor, "action": r.action, "detail": r.detail,
                        "time": r.created_at.isoformat()} for r in rows]}

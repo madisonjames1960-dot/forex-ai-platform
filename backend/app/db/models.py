@@ -2,10 +2,11 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    BigInteger, Boolean, DateTime, Index, Integer, JSON, Numeric, String, Text, func,
+    BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, JSON, Numeric, String, Text, func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.tenant import Owned
 from app.db.session import Base
 
 
@@ -19,7 +20,10 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(120))
     password_hash: Mapped[str] = mapped_column(String(255))
-    role: Mapped[str] = mapped_column(String(20), default="owner")
+    role: Mapped[str] = mapped_column(String(20), default="owner")  # owner (runs the platform) | user
+    # Set when the person clicks the link in the sign-up email. Unverified accounts cannot sign in.
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     # Raised by "Sign out on all devices": every sign-in made before it stops working at once.
     session_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
@@ -44,8 +48,8 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
-class SystemState(Base):
-    """Single-row table holding the platform's operating mode and kill switch."""
+class SystemState(Owned, Base):
+    """One row per user: their operating mode, broker choice and kill switch."""
     __tablename__ = "system_state"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     mode: Mapped[str] = mapped_column(String(20), default="analysis_only")  # analysis_only | paper | live
@@ -53,11 +57,17 @@ class SystemState(Base):
     emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
     runner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | oanda_practice
+    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | oanda_practice | oanda_live
+    # The user's saved broker connection used when broker is not "paper" (None = the owner's server settings).
+    broker_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Real-money trading for this user: set only through the unlock steps on Settings, cleared by any lock.
+    live_unlocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     broker_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     broker_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     reconcile_issues: Mapped[list | None] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (Index("uq_system_state_user", "user_id", unique=True),)
 
 
 class Candle(Base):
@@ -129,7 +139,7 @@ class ScanResult(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
-class Job(Base):
+class Job(Owned, Base):
     """Background work stored in Postgres (no Redis). Picked up with FOR UPDATE SKIP LOCKED."""
     __tablename__ = "jobs"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -148,7 +158,7 @@ class Job(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class BacktestRun(Base):
+class BacktestRun(Owned, Base):
     """One strategy x pair validation result. Always a historical simulation, never a promise."""
     __tablename__ = "backtest_runs"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -166,8 +176,8 @@ class BacktestRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
-class RiskSettings(Base):
-    """Single row. Changed only by the owner on Settings; every change is audited. Never loosened automatically."""
+class RiskSettings(Owned, Base):
+    """One row per user. Changed only by that user on Settings; every change is audited. Never loosened automatically."""
     __tablename__ = "risk_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     risk_per_trade_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=0.5)
@@ -184,8 +194,10 @@ class RiskSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
+    __table_args__ = (Index("uq_risk_settings_user", "user_id", unique=True),)
 
-class PaperAccount(Base):
+
+class PaperAccount(Owned, Base):
     __tablename__ = "paper_account"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     currency: Mapped[str] = mapped_column(String(3), default="USD")
@@ -193,8 +205,10 @@ class PaperAccount(Base):
     balance: Mapped[float] = mapped_column(Numeric(14, 2), default=10000)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
+    __table_args__ = (Index("uq_paper_account_user", "user_id", unique=True),)
 
-class StrategyDeployment(Base):
+
+class StrategyDeployment(Owned, Base):
     """A strategy switched on for one pair in paper trading. Only allowed with a 'promising' Lab verdict."""
     __tablename__ = "strategy_deployments"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -209,10 +223,10 @@ class StrategyDeployment(Base):
     enabled_by: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
-    __table_args__ = (Index("uq_deploy_strategy_pair", "strategy", "instrument", unique=True),)
+    __table_args__ = (Index("uq_deploy_user_strategy_pair", "user_id", "strategy", "instrument", unique=True),)
 
 
-class Position(Base):
+class Position(Owned, Base):
     """Paper (simulated) positions. Every row is labelled simulated; Phase 6 adds broker-confirmed live ones."""
     __tablename__ = "positions"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -245,7 +259,7 @@ class Position(Base):
     cost_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
 
 
-class Decision(Base):
+class Decision(Owned, Base):
     """Journal of every trade decision: approved, or rejected with the rules that blocked it."""
     __tablename__ = "decisions"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -264,7 +278,7 @@ class Decision(Base):
     ai_record: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
-class EquitySnapshot(Base):
+class EquitySnapshot(Owned, Base):
     __tablename__ = "equity_snapshots"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
@@ -274,9 +288,10 @@ class EquitySnapshot(Base):
     broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")
 
 
-class AIUsage(Base):
-    """AI calls per UTC day, to stay inside the free tier."""
+class AIUsage(Owned, Base):
+    """AI calls per user per UTC day, to stay inside the free tier (platform total and per-user caps)."""
     __tablename__ = "ai_usage"
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), primary_key=True)
     day: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
     calls: Mapped[int] = mapped_column(Integer, default=0)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0)
@@ -285,7 +300,7 @@ class AIUsage(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-class ChatMessage(Base):
+class ChatMessage(Owned, Base):
     __tablename__ = "chat_messages"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     role: Mapped[str] = mapped_column(String(12))  # user | assistant
@@ -296,7 +311,7 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
-class ResearchReport(Base):
+class ResearchReport(Owned, Base):
     __tablename__ = "research_reports"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     findings: Mapped[list] = mapped_column(JSON, default=list)  # computed by code, not by AI
@@ -305,11 +320,11 @@ class ResearchReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
-class PushSubscription(Base):
+class PushSubscription(Owned, Base):
     """A browser/phone that receives push alerts (Web Push)."""
     __tablename__ = "push_subscriptions"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    endpoint: Mapped[str] = mapped_column(Text, unique=True)
+    endpoint: Mapped[str] = mapped_column(Text)
     p256dh: Mapped[str] = mapped_column(String(200))
     auth: Mapped[str] = mapped_column(String(100))
     user_agent: Mapped[str] = mapped_column(String(300), default="")
@@ -317,8 +332,10 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    __table_args__ = (Index("uq_push_user_endpoint", "user_id", "endpoint", unique=True),)
 
-class NotificationSettings(Base):
+
+class NotificationSettings(Owned, Base):
     __tablename__ = "notification_settings"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     trade_opened: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -326,20 +343,24 @@ class NotificationSettings(Base):
     risk_alerts: Mapped[bool] = mapped_column(Boolean, default=True)  # broker/reconcile problems, stop, loss limit
     ai_vetoes: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    __table_args__ = (Index("uq_notification_settings_user", "user_id", unique=True),)
 
-class NotificationLog(Base):
+
+class NotificationLog(Owned, Base):
     """One row per alert sent; the unique key stops the same alert going out twice."""
     __tablename__ = "notification_log"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    key: Mapped[str] = mapped_column(String(200), unique=True)
+    key: Mapped[str] = mapped_column(String(200))
     kind: Mapped[str] = mapped_column(String(20))
     title: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text, default="")
     delivered: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
+    __table_args__ = (Index("uq_notification_user_key", "user_id", "key", unique=True),)
 
-class CustomStrategy(Base):
+
+class CustomStrategy(Owned, Base):
     """A trading method copied from a video, stored as rules (data, never code).
 
     draft -> the owner reads and edits it; approved -> it can be tested in the Lab, and switched on for
@@ -360,3 +381,44 @@ class CustomStrategy(Base):
     approved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AuthToken(Base):
+    """One-time links sent by email (verify email, reset password). Only a hash of the token is stored."""
+    __tablename__ = "auth_tokens"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), index=True)
+    purpose: Mapped[str] = mapped_column(String(20))  # verify | reset
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class PlatformSettings(Base):
+    """Single row, changed only by the owner on the Admin page."""
+    __tablename__ = "platform_settings"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signups_open: Mapped[bool] = mapped_column(Boolean, default=True)
+    ai_user_daily_limit: Mapped[int] = mapped_column(Integer, default=30)  # AI calls per non-owner user per day
+    max_users: Mapped[int] = mapped_column(Integer, default=200)
+    updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class BrokerAccount(Owned, Base):
+    """A broker account a user connected. The API token is stored encrypted and is never sent back."""
+    __tablename__ = "broker_accounts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))  # oanda
+    environment: Mapped[str] = mapped_column(String(10))  # practice (demo) | live (real money)
+    label: Mapped[str] = mapped_column(String(80), default="")
+    account_id: Mapped[str] = mapped_column(String(60))
+    token_encrypted: Mapped[str] = mapped_column(Text)
+    token_hint: Mapped[str] = mapped_column(String(12), default="")  # last 4 characters, to recognise it
+    currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    check_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("uq_broker_user_account", "user_id", "kind", "environment", "account_id", unique=True),)

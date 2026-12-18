@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.auth.deps import get_current_user
@@ -34,36 +34,81 @@ def _authorised(request: Request) -> bool:
     return bool(given) and hmac.compare_digest(given.encode(), secret.encode())
 
 
+CYCLE_BUDGET = 170  # seconds for users' trading cycles; the rest of the tick works Lab jobs
+
+
+def users_to_run(db: Session) -> list[int]:
+    """Users with something for the cycle to do: paper/live mode on, or positions still open.
+    Least recently run first, so when there are many users each tick continues where the last one stopped."""
+    from app.db.models import Position, SystemState
+    active = select(SystemState.user_id).join(User, User.id == SystemState.user_id).where(
+        User.is_active.is_(True), SystemState.mode != "analysis_only")
+    open_pos = select(Position.user_id).where(Position.status == "open")
+    ids = set(db.scalars(active.execution_options(all_users=True)).all())
+    ids |= set(db.scalars(open_pos.execution_options(all_users=True)).all())
+    if not ids:
+        return []
+    last = dict(db.execute(select(SystemState.user_id, SystemState.runner_heartbeat_at)
+                           .where(SystemState.user_id.in_(ids)).execution_options(all_users=True)).all())
+    epoch = datetime.min.replace(tzinfo=timezone.utc)
+    return sorted(ids, key=lambda u: (last.get(u) or epoch, u))
+
+
+def run_user_cycle(user_id: int, started_at: datetime) -> dict:
+    """One user's cycle in its own database session, under that user's own lock."""
+    from app.core.tenant import bind
+    from app.trading.cycle import run_cycle
+    gen = get_db()
+    db = next(gen)
+    try:
+        got = db.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), {"a": CYCLE_LOCK, "b": user_id}).scalar()
+        if not got:
+            return {"skipped": "already running"}
+        bind(db, user_id)
+        try:
+            try:
+                res = run_cycle(db)
+                out = {"notes": res["notes"], "equity": res["account"]["equity"]}
+            except Exception as e:  # report, never crash the scheduler or the other users
+                db.rollback()
+                log.exception("cycle failed for user %s", user_id)
+                out = {"error": f"{type(e).__name__}: {e}"[:300]}
+            try:
+                from app.notify.service import after_cycle
+                after_cycle(db, started_at)
+            except Exception:
+                db.rollback()
+                log.exception("alerts failed for user %s", user_id)
+            return out
+        finally:
+            bind(db, None)
+            db.execute(text("SELECT pg_advisory_unlock(:a, :b)"), {"a": CYCLE_LOCK, "b": user_id})
+            db.commit()
+    finally:
+        db.close()
+
+
 @router.api_route("/api/cron/tick", methods=["GET", "POST"])
 def tick(request: Request, db: Session = Depends(get_db)):
     if not _authorised(request):
         raise HTTPException(401, "Wrong scheduler secret.")
     started = time.monotonic()
     started_at = datetime.now(timezone.utc)
-    out = {"cycle": None, "job_slices": 0}
-    got = db.execute(text("SELECT pg_try_advisory_lock(:id)"), {"id": CYCLE_LOCK}).scalar()
-    try:
-        if got:
-            from app.trading.cycle import run_cycle
-            try:
-                res = run_cycle(db)
-                out["cycle"] = {"notes": res["notes"], "equity": res["account"]["equity"]}
-            except Exception as e:  # report, never crash the scheduler
-                db.rollback()
-                log.exception("cycle failed")
-                out["cycle"] = {"error": f"{type(e).__name__}: {e}"[:300]}
-            try:
-                from app.notify.service import after_cycle
-                after_cycle(db, started_at)
-            except Exception:
-                db.rollback()
-                log.exception("alerts failed")
-        else:
-            out["cycle"] = {"skipped": "another tick is already running a cycle"}
-    finally:
-        if got:
-            db.execute(text("SELECT pg_advisory_unlock(:id)"), {"id": CYCLE_LOCK})
-            db.commit()
+    try:  # shared by everyone; refreshed here so it stays fresh even when nobody is trading
+        from app.calendar import service as calendar
+        calendar.refresh(db, started_at)
+    except Exception:
+        db.rollback()
+        log.exception("calendar refresh failed")
+    users = users_to_run(db)
+    db.close()
+    results, waiting = {}, 0
+    for uid in users:
+        if time.monotonic() - started > CYCLE_BUDGET:
+            waiting += 1  # their turn comes first on the next tick
+            continue
+        results[str(uid)] = run_user_cycle(uid, started_at)
+    out = {"users": len(users), "cycles": results, "waiting": waiting, "job_slices": 0}
     from app.jobs import worker
     out["job_slices"] = worker.run_for(max(0.0, TICK_BUDGET - (time.monotonic() - started)))
     out["seconds"] = round(time.monotonic() - started, 1)

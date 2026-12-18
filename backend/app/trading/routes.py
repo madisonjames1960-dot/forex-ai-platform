@@ -358,6 +358,8 @@ def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depen
         return {"broker": s.broker}
     if db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
         raise HTTPException(409, "Close all open positions before switching broker.")
+    if body.broker == "oanda_practice" and user.role != "owner":
+        raise HTTPException(403, "Connect your own OANDA account first.")
     if body.broker == "oanda_practice":
         cfg = get_settings()
         if cfg.oanda_environment != "practice":

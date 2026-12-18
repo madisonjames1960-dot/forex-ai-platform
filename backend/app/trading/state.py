@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import EquitySnapshot, PaperAccount, Position, RiskSettings, SystemState
@@ -11,23 +12,27 @@ from app.risk.engine import AccountState, Controls, Limits, notional_usd, usd
 NY = ZoneInfo("America/New_York")
 
 
+def _one(db: Session, model, **defaults):
+    """The signed-in user's row of a one-row-per-user table, made with safe defaults the first time."""
+    row = db.scalar(select(model).limit(1))
+    if row is None:
+        row = model(**defaults)
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:  # two requests made it at the same moment: use the other one
+            db.rollback()
+            row = db.scalar(select(model).limit(1))
+        db.refresh(row)
+    return row
+
+
 def system_state(db: Session) -> SystemState:
-    st = db.get(SystemState, 1)
-    if st is None:
-        st = SystemState(id=1, mode="analysis_only", new_trades_enabled=False, emergency_stop=False)
-        db.add(st)
-        db.commit()
-    return st
+    return _one(db, SystemState, mode="analysis_only", new_trades_enabled=False, emergency_stop=False, broker="paper")
 
 
 def risk_settings(db: Session) -> RiskSettings:
-    rs = db.get(RiskSettings, 1)
-    if rs is None:
-        rs = RiskSettings(id=1)
-        db.add(rs)
-        db.commit()
-        db.refresh(rs)
-    return rs
+    return _one(db, RiskSettings)
 
 
 def limits(rs: RiskSettings) -> Limits:
@@ -42,12 +47,7 @@ def controls(st: SystemState, broker_ok: bool = True, broker_note: str = "") -> 
 
 
 def paper_account(db: Session) -> PaperAccount:
-    a = db.get(PaperAccount, 1)
-    if a is None:
-        a = PaperAccount(id=1, starting_balance=10000, balance=10000)
-        db.add(a)
-        db.commit()
-    return a
+    return _one(db, PaperAccount, starting_balance=10000, balance=10000)
 
 
 def day_start(now: datetime) -> datetime:

@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_owner
 from app.calendar import service
 from app.core.audit import audit
 from app.db.models import User
@@ -23,7 +23,7 @@ def calendar(days: int = Query(7, ge=1, le=7), currency: str | None = None,
 
 
 @router.post("/refresh")
-def force_refresh(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def force_refresh(db: Session = Depends(get_db), user: User = Depends(require_owner)):
     now = datetime.now(timezone.utc)
     result = service.refresh(db, now, force=True)
     audit(db, user.email, "calendar.refresh", result=result.get("reason") or "ok")
