@@ -41,7 +41,8 @@ def make_broker(db: Session):
     """The broker chosen in system_state. OANDA = practice account only (live refused until Phase 7)."""
     s = get_settings()
     if st.system_state(db).broker == "oanda_practice":
-        return OandaBroker(db, s.oanda_api_token, s.oanda_account_id, s.oanda_environment)
+        from app.brokers.service import current_oanda
+        return current_oanda(db)
     return PaperBroker(db, s.paper_slippage_pips)
 
 

@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     # Website address used in email links. Empty = the first address in FRONTEND_ORIGINS.
     app_url: str = ""
 
+    # Fernet key for saved broker API tokens. Empty = derived from JWT_SECRET.
+    encryption_key: str = ""
+
     # Login protection
     login_max_failures: int = 5
     login_lockout_minutes: int = 15

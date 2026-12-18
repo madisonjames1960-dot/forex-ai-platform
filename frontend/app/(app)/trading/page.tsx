@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
+import { api, ApiError, BrokerAccounts, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -19,6 +19,7 @@ export default function TradingPage() {
   const decisions = usePolling(() => api<{ items: DecisionRow[] }>("/api/trading/decisions?limit=30"), 15000, "", "decisions-30");
   const closed = usePolling(() => api<{ items: PositionRow[] }>("/api/trading/positions?status=closed&limit=30"), 15000, "", "closed-30");
   const eligible = usePolling(() => api<{ items: Eligible[] }>("/api/trading/eligible"), 60000, "", "eligible");
+  const brokers = usePolling(() => api<BrokerAccounts>("/api/brokers"), 60000, "", "broker-accounts");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [openDecision, setOpenDecision] = useState<number | null>(null);
@@ -39,7 +40,7 @@ export default function TradingPage() {
       setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Request failed" });
     } finally {
       setBusy(false);
-      ov.refresh(); decisions.refresh(); closed.refresh(); eligible.refresh();
+      ov.refresh(); decisions.refresh(); closed.refresh(); eligible.refresh(); brokers.refresh();
       window.dispatchEvent(new Event(CONTROLS_EVENT));
     }
   };
@@ -115,23 +116,43 @@ export default function TradingPage() {
       {a.prices_missing_for.length > 0 && <p className="text-xs text-warn">No live price for {a.prices_missing_for.join(", ")}; their open P/L is not included.</p>}
 
       <Card title="Broker">
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          {(["paper", "oanda_practice"] as const).map((b) => (
-            <button key={b} disabled={busy || d.broker.name === b} aria-pressed={d.broker.name === b}
-              onClick={() => {
-                const t = b === "oanda_practice"
-                  ? "Use your OANDA PRACTICE account? Approved trades will be sent to OANDA as real demo orders (no real money). Only allowed with no open positions. New trades stay off until you switch them on."
-                  : "Go back to simulated fills inside the platform? Only allowed with no open positions.";
-                if (window.confirm(t)) act(() => post("/api/system/broker", { broker: b }), b === "oanda_practice" ? "Now using the OANDA practice account." : "Now using simulated fills.");
-              }}
-              className={`rounded-xl border px-4 py-2 text-left ${d.broker.name === b ? "border-accent bg-accent/15" : "border-line hover:bg-white/5"}`}>
-              <span className="block font-medium">{b === "paper" ? "Simulated (paper)" : "OANDA practice"}</span>
-              <span className="block text-xs text-muted">{b === "paper" ? "Fills simulated at live prices" : "Real demo orders, broker-held stops"}</span>
-            </button>
-          ))}
-          {d.broker.real_broker && <span className="text-xs text-muted">Last healthy check: {d.broker.last_ok ? new Date(d.broker.last_ok).toLocaleTimeString() : "never"}. Reconciled every cycle.</span>}
-        </div>
-        <p className="mt-2 text-xs text-muted">Live (real money) accounts are not possible in this version.</p>
+        {(() => {
+          const accs = (brokers.data?.accounts ?? []).filter((x) => x.environment === "practice");
+          const usingServer = d.broker.name === "oanda_practice" && !(brokers.data?.accounts ?? []).some((x) => x.active);
+          const choices: { key: string; title: string; hint: string; on: boolean; body: object; ok: string; ask: string }[] = [
+            { key: "paper", title: "Simulated (paper)", hint: "Fills simulated at live prices", on: d.broker.name === "paper", body: { broker: "paper" },
+              ok: "Now using simulated fills.", ask: "Go back to simulated fills inside the platform? Only allowed with no open positions." },
+            ...accs.map((x) => ({
+              key: `acc-${x.id}`, title: x.label || "OANDA demo", hint: `OANDA demo ${x.account_id}`, on: x.active, body: { broker: "oanda_practice", account: x.id },
+              ok: `Now using ${x.label || x.account_id}.`,
+              ask: `Use your OANDA demo account ${x.label || x.account_id}? Approved trades will be sent to OANDA as real demo orders (no real money). Only allowed with no open positions. New trades stay off until you switch them on.`,
+            })),
+            ...(brokers.data?.server_account ? [{
+              key: "server", title: "OANDA practice (server)", hint: "The account set on the server", on: usingServer, body: { broker: "oanda_practice" },
+              ok: "Now using the OANDA practice account.",
+              ask: "Use the OANDA PRACTICE account set on the server? Approved trades will be sent to OANDA as real demo orders (no real money). Only allowed with no open positions. New trades stay off until you switch them on.",
+            }] : []),
+          ];
+          return (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              {choices.map((c) => (
+                <button key={c.key} disabled={busy || c.on} aria-pressed={c.on}
+                  onClick={() => { if (window.confirm(c.ask)) act(() => post("/api/system/broker", c.body), c.ok); }}
+                  className={`rounded-xl border px-4 py-2 text-left ${c.on ? "border-accent bg-accent/15" : "border-line hover:bg-white/5"}`}>
+                  <span className="block font-medium">{c.title}</span>
+                  <span className="block text-xs text-muted">{c.hint}</span>
+                </button>
+              ))}
+              {d.broker.real_broker && <span className="text-xs text-muted">Last healthy check: {d.broker.last_ok ? new Date(d.broker.last_ok).toLocaleTimeString() : "never"}. Reconciled every cycle.</span>}
+            </div>
+          );
+        })()}
+        <p className="mt-2 text-xs text-muted">
+          {brokers.data && brokers.data.accounts.length === 0 && !brokers.data.server_account
+            ? <>To place real demo orders, add your OANDA demo account in <Link className="underline" href="/settings">Settings</Link>. </>
+            : <>Add or remove accounts in <Link className="underline" href="/settings">Settings</Link>. </>}
+          Real-money accounts are not switched on yet.
+        </p>
       </Card>
 
       <Card title="Open positions" right={d.open_positions.length > 0 && <button onClick={closeAll} disabled={busy} className="text-xs text-down underline">Close all</button>}>

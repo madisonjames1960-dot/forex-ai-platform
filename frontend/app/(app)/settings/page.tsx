@@ -1,12 +1,13 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import AISettingsCard from "@/components/AISettingsCard";
+import BrokerAccountsCard from "@/components/BrokerAccountsCard";
 import InstallApp from "@/components/InstallApp";
 import NotificationsCard from "@/components/NotificationsCard";
 import RiskSettingsForm from "@/components/RiskSettingsForm";
 import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, SystemStatus, token } from "@/lib/api";
+import { api, ApiError, savedUser, SystemStatus, token } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 type AuditItem = { id: number; actor: string; action: string; time: string };
@@ -17,6 +18,9 @@ export default function SettingsPage() {
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const s = status.data;
+  // The server's price feed is the owner's to manage. Others only see their own broker accounts.
+  const [owner, setOwner] = useState(false);
+  useEffect(() => { queueMicrotask(() => setOwner(savedUser.get()?.role === "owner")); }, []);
 
   const runTest = async () => {
     setTesting(true);
@@ -40,7 +44,9 @@ export default function SettingsPage() {
       </div>
       {status.error && <ErrorNote error={status.error} />}
 
-      <Card title="Market data provider">
+      <BrokerAccountsCard />
+
+      {owner && <Card title="Market data provider">
         {!s ? <Skeleton className="h-16" /> : (
           <div className="space-y-3">
             <div className="flex items-center gap-2"><Dot on={s.data_provider.configured} />
@@ -56,7 +62,7 @@ export default function SettingsPage() {
             {test && <p className={`text-sm ${test.ok ? "text-up" : "text-down"}`}>{test.text}</p>}
           </div>
         )}
-      </Card>
+      </Card>}
 
       <Card title="Economic calendar">
         {!s ? <Skeleton className="h-10" /> : (

@@ -160,7 +160,8 @@ def test_cron_runs_each_active_user_separately(client, two, monkeypatch, fake):
 def test_owner_only_controls(client, two):
     (oid, oh), (bid, bh) = two["owner"], two["bob"]
     assert client.post("/api/calendar/refresh", headers=bh).status_code == 403
-    assert client.post("/api/system/broker", headers=bh, json={"broker": "oanda_practice"}).status_code == 403
+    r = client.post("/api/system/broker", headers=bh, json={"broker": "oanda_practice"})
+    assert r.status_code == 409 and "Connect your OANDA" in r.json()["detail"]
 
 
 def test_unverified_user_is_kept_out(client, auth):

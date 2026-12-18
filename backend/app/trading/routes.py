@@ -173,7 +173,8 @@ def _close_at_market(db: Session, positions: list[Position], user: User, reason:
     for p in positions:
         if p.broker == "oanda_practice":
             try:
-                OandaBroker(db, s.oanda_api_token, s.oanda_account_id, s.oanda_environment).close(p, None, reason, now)
+                from app.brokers.service import current_oanda
+                current_oanda(db).close(p, None, reason, now)
             except BrokerError as e:
                 raise HTTPException(502, f"OANDA could not close {p.instrument}: {e}")
             audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, broker=p.broker,
@@ -347,40 +348,54 @@ def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depen
 
 class BrokerIn(BaseModel):
     broker: Literal["paper", "oanda_practice"]
+    account: int | None = None  # one of your connected broker accounts; empty = the server's (owner only)
 
 
 @router.post("/api/system/broker")
 def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """Switch between simulated fills and the OANDA PRACTICE account. Only with no open positions."""
+    """Switch between simulated fills and an OANDA PRACTICE account. Only with no open positions."""
+    from app.brokers import service as brokers
+    from app.db.models import BrokerAccount
     from app.execution.oanda_broker import BrokerError, OandaBroker
     s = st.system_state(db)
-    if s.broker == body.broker:
-        return {"broker": s.broker}
+    account_id = body.account if body.broker != "paper" else None
+    if s.broker == body.broker and (body.broker == "paper" or s.broker_account_id == account_id):
+        return {"broker": s.broker, "account": s.broker_account_id}
     if db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
         raise HTTPException(409, "Close all open positions before switching broker.")
-    if body.broker == "oanda_practice" and user.role != "owner":
-        raise HTTPException(403, "Connect your own OANDA account first.")
     if body.broker == "oanda_practice":
-        cfg = get_settings()
-        if cfg.oanda_environment != "practice":
-            raise HTTPException(403, "OANDA_ENVIRONMENT is 'live'. Only practice accounts are allowed until Phase 7.")
+        if account_id is not None:
+            row = db.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id))
+            if row is None:
+                raise HTTPException(404, "No such broker account.")
+            if row.environment != "practice":
+                raise HTTPException(403, "Real-money accounts aren't switched on yet.")
+            try:
+                b = brokers.broker_for_account(db, row)
+            except BrokerError as e:
+                raise HTTPException(409, str(e))
+        else:
+            if user.role != "owner":
+                raise HTTPException(409, "Connect your OANDA demo account first (Settings, Broker accounts).")
+            cfg = get_settings()
+            if cfg.oanda_environment != "practice":
+                raise HTTPException(403, "OANDA_ENVIRONMENT is 'live'. Only practice accounts are allowed for now.")
+            try:
+                b = OandaBroker(db, cfg.oanda_api_token, cfg.oanda_account_id, cfg.oanda_environment)
+            except BrokerError as e:
+                raise HTTPException(502, f"Cannot use OANDA practice: {e}")
         try:
-            b = OandaBroker(db, cfg.oanda_api_token, cfg.oanda_account_id, cfg.oanda_environment)
-            summ = b.summary()
-            trades = b.open_trades()
-        except BrokerError as e:
-            raise HTTPException(502, f"Cannot use OANDA practice: {e}")
-        if summ.currency != "USD":
-            raise HTTPException(409, f"Account currency is {summ.currency}; this platform needs a USD practice account.")
-        foreign = [t for t in trades if not (t.get("clientExtensions") or {}).get("id", "").startswith("fxai-")]
-        if foreign:
-            raise HTTPException(409, f"The practice account has {len(foreign)} open trade(s) not made by this platform. Close them in OANDA first.")
+            info = brokers.check_oanda(b)
+        except brokers.BrokerSetupError as e:
+            raise HTTPException(e.status, str(e))
+        if info["foreign_trades"]:
+            raise HTTPException(409, f"The practice account has {info['foreign_trades']} open trade(s) not made by this platform. Close them in OANDA first.")
     before = s.broker
-    s.broker, s.reconcile_issues, s.broker_error = body.broker, [], None
+    s.broker, s.broker_account_id, s.reconcile_issues, s.broker_error = body.broker, account_id, [], None
     s.new_trades_enabled = False  # switch new trades on again on purpose after checking the new broker
     db.commit()
-    audit(db, user.email, "system.broker", before=before, after=body.broker)
-    return {"broker": s.broker, "new_trades_enabled": False}
+    audit(db, user.email, "system.broker", before=before, after=body.broker, account=account_id)
+    return {"broker": s.broker, "account": account_id, "new_trades_enabled": False}
 
 
 # ---------------- risk settings ----------------

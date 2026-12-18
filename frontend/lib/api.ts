@@ -243,3 +243,9 @@ export type WatchRow = { instrument: string; name: string; bid: number | null; a
 export type RiskMeter = { name: string; used: number; limit: number; unit: string; pct: number };
 export type RiskUsage = { meters: RiskMeter[]; currency_exposure: { currency: string; positions: number; limit: number }[];
   risk_per_trade_pct: number; account: PaperAccountInfo };
+
+export type BrokerAccount = {
+  id: number; kind: "oanda"; environment: "practice" | "live"; label: string; account_id: string; token_hint: string;
+  currency: string | null; checked_at: string | null; check_error: string | null; active: boolean;
+};
+export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server_account: boolean };
