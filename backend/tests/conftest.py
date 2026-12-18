@@ -35,7 +35,7 @@ def clean_db():
     engine = get_engine()
     Base.metadata.create_all(engine)
     with engine.begin() as c:
-        c.execute(text("TRUNCATE users, login_attempts, audit_logs, system_state, candles, data_quality_events, economic_events, api_usage, scan_results, jobs, backtest_runs, risk_settings, paper_account, strategy_deployments, positions, decisions, equity_snapshots, ai_usage, chat_messages, research_reports, push_subscriptions, notification_settings, notification_log RESTART IDENTITY"))
+        c.execute(text("TRUNCATE users, login_attempts, audit_logs, system_state, candles, data_quality_events, economic_events, api_usage, scan_results, jobs, backtest_runs, risk_settings, paper_account, strategy_deployments, positions, decisions, equity_snapshots, ai_usage, chat_messages, research_reports, push_subscriptions, notification_settings, notification_log, custom_strategies RESTART IDENTITY"))
     service.set_adapter(None)
     service.clear_quote_cache()
     from app.market_data import routes as mroutes

@@ -11,13 +11,13 @@ from sqlalchemy.orm import Session
 from app.ai import llm
 from app.backtest.metrics import session_of
 from app.db.models import BacktestRun, Decision, Position, ResearchReport, StrategyDeployment
-from app.strategies.library import STRATEGIES
+from app.strategies import registry
 
 MIN_GROUP = 8
 
 
-def _name(key):
-    return STRATEGIES[key].name if key in STRATEGIES else key
+def _name(key, db):
+    return registry.name_of(db, key)
 
 
 def findings(db: Session) -> list[dict]:
@@ -37,7 +37,7 @@ def findings(db: Session) -> list[dict]:
         lab = run.summary.get("out_of_sample", {}).get("expectancy_r")
         paper = float(np.mean([float(p.r) for p in ps]))
         if lab is not None and paper < lab - 0.3:
-            out.append({"type": "warning", "title": f"{_name(dep.strategy)} on {dep.instrument.replace('_', '/')} is below its Lab result",
+            out.append({"type": "warning", "title": f"{_name(dep.strategy, db)} on {dep.instrument.replace('_', '/')} is below its Lab result",
                         "detail": f"Paper average {paper:+.2f}R over {len(ps)} trades vs Lab unseen-data {lab:+.2f}R. "
                                   "Live conditions may differ from history (costs, regime). Consider switching it off and re-testing.",
                         "data": {"paper_r": round(paper, 3), "lab_r": lab, "trades": len(ps)}})
@@ -49,7 +49,7 @@ def findings(db: Session) -> list[dict]:
         groups.setdefault((p.strategy, "pair", p.instrument.replace("_", "/")), []).append(float(p.r))
     for (strat, kind, key), rs in sorted(groups.items()):
         if len(rs) >= MIN_GROUP and np.mean(rs) < -0.1:
-            out.append({"type": "suggestion", "title": f"{_name(strat)} is weak in {key}",
+            out.append({"type": "suggestion", "title": f"{_name(strat, db)} is weak in {key}",
                         "detail": f"Average {np.mean(rs):+.2f}R over {len(rs)} trades ({kind}). Consider testing a version "
                                   f"that avoids {key} in the Strategy Lab before changing anything.",
                         "data": {"strategy": strat, kind: key, "trades": len(rs), "avg_r": round(float(np.mean(rs)), 3)}})

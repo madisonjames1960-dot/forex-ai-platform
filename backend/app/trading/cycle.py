@@ -23,7 +23,7 @@ from app.market_data.base import ProviderError
 from app.market_data.instruments import pip_size
 from app.market_data.sessions import session_status
 from app.risk.engine import MarketState, Proposal, Quote, evaluate
-from app.strategies.library import STRATEGIES
+from app.strategies import registry
 from app.trading import state as st
 
 log = logging.getLogger("trading")
@@ -186,7 +186,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
     lim = st.limits(st.risk_settings(db))
     sess = session_status(now)
     for dep in db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all():
-        strat = STRATEGIES.get(dep.strategy)
+        strat = registry.get(db, dep.strategy)
         if strat is None or strat.version != dep.version:
             notes.append(f"{dep.strategy} {dep.instrument}: strategy version changed; re-validate before trading.")
             continue

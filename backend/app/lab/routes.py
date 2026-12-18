@@ -12,7 +12,7 @@ from app.lab import history
 from app.market_data import service as market
 from app.market_data.base import ProviderError
 from app.market_data.instruments import MAJORS
-from app.strategies.library import STRATEGIES
+from app.strategies import registry
 
 router = APIRouter(prefix="/api/lab", tags=["lab"])
 LAB_TIMEFRAMES = ("H1",)  # strategies are written for H1; more timeframes come with more strategies
@@ -56,10 +56,9 @@ class BacktestIn(BaseModel):
     @field_validator("strategies")
     @classmethod
     def _s(cls, v):
-        bad = [x for x in v if x not in STRATEGIES]
-        if bad or not v:
-            raise ValueError(f"Unknown strategies: {bad or 'none given'}")
-        return list(dict.fromkeys(v))
+        if not v:
+            raise ValueError("Unknown strategies: none given")
+        return list(dict.fromkeys(v))  # each key is checked against the database in the endpoint
 
     @field_validator("timeframe")
     @classmethod
@@ -75,8 +74,8 @@ def _no_active(db: Session, kind: str):
 
 
 @router.get("/strategies")
-def strategies(_: User = Depends(get_current_user)):
-    return {"strategies": [s.info() for s in STRATEGIES.values()]}
+def strategies(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return {"strategies": [s.info() | {"custom": registry.custom_id(s.key) is not None} for s in registry.all_for_lab(db)]}
 
 
 @router.get("/data")
@@ -98,6 +97,9 @@ def sync(body: SyncIn, db: Session = Depends(get_db), user: User = Depends(get_c
 
 @router.post("/backtests", status_code=202)
 def start_backtest(body: BacktestIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    bad = [k for k in body.strategies if registry.get(db, k) is None]
+    if bad:
+        raise HTTPException(422, f"Unknown or not approved strategies: {bad}")
     _no_active(db, "backtest")
     job = queue.enqueue(db, "backtest", body.model_dump(), user.email)
     audit(db, user.email, "lab.backtest", job_id=job.id, strategies=body.strategies, instruments=body.instruments)
@@ -131,8 +133,8 @@ def run_detail(run_id: int, db: Session = Depends(get_db), _: User = Depends(get
     r = db.get(BacktestRun, run_id)
     if not r:
         raise HTTPException(404, "Run not found")
-    s = STRATEGIES.get(r.strategy)
-    return {"id": r.id, "job_id": r.job_id, "strategy": r.strategy, "strategy_name": s.name if s else r.strategy,
+    s = registry.get(db, r.strategy)
+    return {"id": r.id, "job_id": r.job_id, "strategy": r.strategy, "strategy_name": registry.name_of(db, r.strategy),
             "description": s.description if s else "", "version": r.version, "instrument": r.instrument,
             "timeframe": r.timeframe, "period_start": r.period_start.isoformat(), "period_end": r.period_end.isoformat(),
             "params": r.params, "costs": r.costs, "verdict": r.verdict, "summary": r.summary,

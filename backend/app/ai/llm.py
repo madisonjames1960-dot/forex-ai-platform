@@ -55,15 +55,19 @@ class GeminiClient(LLMClient):
         self._client = httpx.Client(base_url=GEMINI_BASE, timeout=timeout, transport=transport,
                                     headers={"x-goog-api-key": api_key, "Content-Type": "application/json"})
 
-    def generate(self, system, contents, tools=None, json_output=False, temperature=0.2):
+    def generate(self, system, contents, tools=None, json_output=False, temperature=0.2,
+                 timeout: float | None = None, low_media: bool = False):
         body: dict = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                       "generationConfig": {"temperature": temperature}}
+        if low_media:  # video: about 100 tokens per second instead of about 300
+            body["generationConfig"]["mediaResolution"] = "MEDIA_RESOLUTION_LOW"
         if json_output:
             body["generationConfig"]["responseMimeType"] = "application/json"
         if tools:
             body["tools"] = [{"functionDeclarations": tools}]
         try:
-            r = self._client.post(f"/models/{self.model}:generateContent", json=body)
+            r = self._client.post(f"/models/{self.model}:generateContent", json=body,
+                                  **({"timeout": timeout} if timeout else {}))
         except httpx.TimeoutException:
             raise LLMError("The AI took too long to answer.")
         except httpx.HTTPError:
@@ -127,8 +131,8 @@ def usage_today(db: Session) -> dict:
             "last_error": row.last_error if row else None}
 
 
-def call(db: Session, system: str, contents: list[dict], tools=None, json_output=False) -> LLMResponse:
-    """Budget-checked, counted call."""
+def call(db: Session, system: str, contents: list[dict], tools=None, json_output=False, **opts) -> LLMResponse:
+    """Budget-checked, counted call. opts (timeout, low_media) are passed only when given."""
     row = db.get(AIUsage, _today())
     if row is None:
         row = AIUsage(day=_today(), calls=0, input_tokens=0, output_tokens=0, errors=0)
@@ -140,7 +144,7 @@ def call(db: Session, system: str, contents: list[dict], tools=None, json_output
     row.calls += 1
     db.commit()
     try:
-        resp = client.generate(system, contents, tools, json_output)
+        resp = client.generate(system, contents, tools, json_output, **{k: v for k, v in opts.items() if v})
     except LLMError as e:
         row.errors += 1
         row.last_error = str(e)[:500]

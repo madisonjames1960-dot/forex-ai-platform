@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { fmtR, JobProgress, num, VerdictBadge } from "@/components/lab";
+import { LearnFromVideo } from "@/components/learn-video";
 import { Button, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ApiError, Coverage, Job, StrategyInfo } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
@@ -152,6 +153,8 @@ export default function LabPage() {
         </Card>
       </div>
 
+      <LearnFromVideo onStrategiesChanged={strategies.refresh} />
+
       <Card title="3. Latest results" right={lastBacktest && <span className="text-xs text-muted">Test #{lastBacktest.id} · {lastBacktest.finished_at ? new Date(lastBacktest.finished_at).toLocaleString() : ""}</span>}>
         {!lastBacktest && <p className="text-sm text-muted">No finished tests yet.</p>}
         {res?.notes && res.notes.length > 0 && <ul className="mb-3 space-y-1 text-sm text-warn">{res.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
@@ -184,7 +187,7 @@ export default function LabPage() {
       <Card title="Strategies">
         {strategies.data?.strategies.map((s) => (
           <div key={s.key} className="border-b border-line/60 py-2 last:border-0">
-            <p className="text-sm font-medium">{s.name} <span className="text-xs text-muted">v{s.version} · {s.timeframe}</span></p>
+            <p className="text-sm font-medium">{s.name} <span className="text-xs text-muted">{s.custom ? `learned from a video · version ${s.version.slice(1)}` : `v${s.version}`} · {s.timeframe}</span></p>
             <p className="text-sm text-muted">{s.description}</p>
           </div>
         ))}

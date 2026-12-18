@@ -16,7 +16,7 @@ from app.db.session import get_db
 from app.execution.broker import PaperBroker
 from app.market_data.instruments import MAJORS
 from app.market_data.sessions import SESSIONS
-from app.strategies.library import STRATEGIES
+from app.strategies import registry
 from app.trading import state as st
 from app.trading.cycle import _quotes, run_cycle
 from app.trading.odds import tested_odds
@@ -75,6 +75,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
     age = (now - hb).total_seconds() if hb else None
     open_pos = db.scalars(select(Position).where(Position.status == "open").order_by(Position.id.desc())).all()
     deps = db.scalars(select(StrategyDeployment).order_by(StrategyDeployment.id)).all()
+    names = registry.names(db)
     return {
         "account": info, "price_error": err,
         "controls": {"mode": sysrow.mode, "new_trades_enabled": sysrow.new_trades_enabled, "emergency_stop": sysrow.emergency_stop},
@@ -84,7 +85,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         "broker": {"name": sysrow.broker, "real_broker": sysrow.broker != "paper",
                    "last_ok": sysrow.broker_ok_at.isoformat() if sysrow.broker_ok_at else None,
                    "error": broker_live_error or sysrow.broker_error, "reconcile_issues": sysrow.reconcile_issues or []},
-        "deployments": [{"id": d.id, "strategy": d.strategy, "strategy_name": STRATEGIES[d.strategy].name if d.strategy in STRATEGIES else d.strategy,
+        "deployments": [{"id": d.id, "strategy": d.strategy, "strategy_name": names.get(d.strategy, d.strategy),
                          "version": d.version, "instrument": d.instrument, "enabled": d.enabled, "params": d.params,
                          "ai_review": d.ai_review,
                          "backtest_run_id": d.backtest_run_id,
@@ -107,11 +108,12 @@ def cycle_now(db: Session = Depends(get_db), user: User = Depends(get_current_us
 def eligible(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     out = []
     for (key, inst), r in _latest_runs(db).items():
-        s = STRATEGIES.get(key)
+        s = registry.get(db, key)
         ok = r.verdict == "promising" and s is not None and s.version == r.version
-        out.append({"strategy": key, "strategy_name": s.name if s else key, "instrument": inst, "run_id": r.id,
+        out.append({"strategy": key, "strategy_name": registry.name_of(db, key), "instrument": inst, "run_id": r.id,
                     "verdict": r.verdict, "version": r.version, "eligible": ok, "tested": tested_odds(r),
-                    "why_not": None if ok else ("Strategy changed since this test; re-run it." if s and s.version != r.version
+                    "why_not": None if ok else ("This learned method is not approved right now." if s is None
+                                                 else "Strategy changed since this test; re-run it." if s.version != r.version
                                                  else f"Latest Lab verdict is '{r.verdict}'. Only 'promising' can be paper traded.")})
     out.sort(key=lambda x: (not x["eligible"], x["strategy"], x["instrument"]))
     return {"items": out}
@@ -125,7 +127,7 @@ class DeployIn(BaseModel):
 @router.post("/api/trading/deployments", status_code=201)
 def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     inst = body.instrument.upper().replace("/", "_")
-    s = STRATEGIES.get(body.strategy)
+    s = registry.get(db, body.strategy)
     if s is None or inst not in MAJORS:
         raise HTTPException(422, "Unknown strategy or pair.")
     run = _latest_runs(db).get((body.strategy, inst))
@@ -279,7 +281,7 @@ def analytics(db: Session = Depends(get_db), _: User = Depends(get_current_user)
             if not c["passed"]:
                 blockers[c["name"]] = blockers.get(c["name"], 0) + 1
     return {"metrics": m, "equity": eq, "drawdown": dd_series,
-            "by_strategy": _group(closed, lambda p: STRATEGIES[p.strategy].name if p.strategy in STRATEGIES else p.strategy),
+            "by_strategy": _group(closed, lambda p, n=registry.names(db): n.get(p.strategy, p.strategy)),
             "by_pair": _group(closed, lambda p: p.instrument.replace("_", "/")),
             "by_session": _group(closed, lambda p: session_of(p.opened_at.hour)),
             "by_exit": _group(closed, lambda p: p.exit_reason or "?"),

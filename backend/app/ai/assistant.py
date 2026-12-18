@@ -16,7 +16,7 @@ from app.ai import llm
 from app.core.audit import audit
 from app.db.models import BacktestRun, ChatMessage, Decision, Position
 from app.market_data.instruments import MAJORS
-from app.strategies.library import STRATEGIES
+from app.strategies import registry
 from app.trading import state as st
 
 MAX_STEPS = 6
@@ -133,7 +133,7 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
             for r in db.scalars(q).all():
                 if (r.strategy, r.instrument) in seen:
                     continue
-                names = {r.strategy, STRATEGIES[r.strategy].name.lower()} if r.strategy in STRATEGIES else {r.strategy}
+                names = {r.strategy, registry.name_of(db, r.strategy).lower()}
                 if args.get("strategy") and str(args["strategy"]).lower() not in names:
                     continue
                 if args.get("instrument") and str(args["instrument"]).upper().replace("/", "_") != r.instrument:

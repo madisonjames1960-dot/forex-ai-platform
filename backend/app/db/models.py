@@ -337,3 +337,26 @@ class NotificationLog(Base):
     body: Mapped[str] = mapped_column(Text, default="")
     delivered: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class CustomStrategy(Base):
+    """A trading method copied from a video, stored as rules (data, never code).
+
+    draft -> the owner reads and edits it; approved -> it can be tested in the Lab, and switched on for
+    practice only with a 'promising' result; discarded -> hidden and switched off. Editing an approved
+    method raises its version and sends it back to draft, so old Lab results no longer count for it.
+    """
+    __tablename__ = "custom_strategies"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    source_url: Mapped[str] = mapped_column(String(300))
+    video_title: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    rules: Mapped[dict] = mapped_column(JSON, default=dict)  # app.strategies.rules.Recipe
+    notes: Mapped[dict] = mapped_column(JSON, default=dict)  # AI notes: can_copy, why_not, unclear, assumptions
+    status: Mapped[str] = mapped_column(String(12), default="draft", index=True)  # draft | approved | discarded
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    created_by: Mapped[str] = mapped_column(String(255))
+    approved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

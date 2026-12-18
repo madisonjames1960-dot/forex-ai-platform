@@ -190,6 +190,21 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
 3. cron-job.org free job every 5 min: POST https://forex-ai-api.vercel.app/api/cron/tick,
    header Authorization: Bearer <CRON_SECRET>. Test run must return 200.
 
+## Learn from a video (Dec 18 2026, owner said "Yes, build it")
+- Lab page card "Learn from a video": owner pastes a public YouTube link (optional start/end minute). Gemini watches
+  it (YouTube URL input, low media resolution) and fills a FIXED rule form (`app/strategies/rules.py` Recipe:
+  conditions on close/open/high/low, EMA, SMA, RSI, ATR, ADX/DI, MACD, Bollinger, highest high/lowest low,
+  swing points; stop = ATR / swing / pips; target = R multiple, always required; optional time exit and sessions).
+  The AI never writes code. One text-only repair call if its JSON doesn't fit the form.
+- Stored in `custom_strategies` (migration b8e2f4a6c1d3) as draft -> owner reads, edits, approves -> key
+  `custom_<id>`, version `c<n>`. Only approved methods are visible to the Lab, deployments and the trading cycle
+  (`app/strategies/registry.py` replaces direct STRATEGIES lookups). Editing rules bumps the version, sends it
+  back to draft and switches off its deployments. Discard switches them off too. The 7 built-in strategies and all
+  risk limits are unchanged; a learned method trades only after a 'promising' Lab result, practice only.
+- Time limit: the website forwards /api to the backend and Vercel ends a forwarded request after 120 s, so the AI
+  step is capped at about 110 s. Long videos: pick the minutes that explain the method.
+- NOT yet verified: a real Gemini read of a YouTube video (needs the owner's key; tests use a fake AI).
+
 ## Later: Phase 7 — Controlled live deployment (only after weeks of clean practice trading)
 1. Live unlock flow on Settings: requires ALL of: OANDA live credentials in env (separate OANDA_LIVE_* vars),
    owner re-enters password, typed confirmation, at least N practice trades with no reconciliation issues in the

@@ -10,7 +10,7 @@ from app.backtest.validation import validate
 from app.db.models import BacktestRun
 from app.jobs.worker import handler
 from app.lab import history
-from app.strategies.library import STRATEGIES
+from app.strategies import registry
 
 MIN_BARS = 2000
 STEP_SECONDS = 60  # do not start a strategy x pair test with less than this left in the slice
@@ -49,7 +49,12 @@ def backtest(ctx):
         for key in todo:
             if did_one and ctx.time_left() < STEP_SECONDS:
                 ctx.checkpoint(state, min_seconds=STEP_SECONDS)  # pauses the job; next slice resumes here
-            s = STRATEGIES[key]
+            s = registry.get(db, key)
+            if s is None:  # a learned method that was discarded or edited after the test was queued
+                state["notes"].append(f"{key}: no longer approved; skipped.")
+                state["done"].append(f"{inst}:{key}")
+                ctx.checkpoint(state, min_seconds=0)
+                continue
             label = f"{s.name} on {inst.replace('_', '/')}"
             done_n = len(state["done"])
 

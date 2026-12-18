@@ -113,7 +113,17 @@ export type CalendarResponse = { configured: boolean; refresh: { refreshed: bool
 
 // ---- Phase 3: Strategy Lab ----
 export type StrategyInfo = { key: string; name: string; version: string; description: string; timeframe: string;
-  default_params: Record<string, number>; grid: Record<string, number[]> };
+  default_params: Record<string, number>; grid: Record<string, number[]>; custom?: boolean };
+// Methods learned from a video. The rules are data checked on the server (app/strategies/rules.py).
+export type RuleOperand = { ind?: string | null; period?: number | null; shift?: number; value?: number | null };
+export type RuleCondition = { left: RuleOperand; op: string; right: RuleOperand };
+export type RuleStop = { kind: "atr" | "swing" | "pips"; mult?: number | null; width?: number | null; buffer_atr?: number; pips?: number | null };
+export type Recipe = { long: RuleCondition[]; short: RuleCondition[]; stop: RuleStop; target: { kind?: "rr"; rr: number };
+  max_bars: number | null; sessions: ("asia" | "london" | "new_york")[] };
+export type CustomMethod = { id: number; key: string; name: string; source_url: string; video_title: string | null; summary: string;
+  rules: Recipe | null; plain: { buy: string[]; sell: string[]; stop: string; exit: string; sessions: string[] } | null; problem: string | null;
+  notes: { can_copy?: "yes" | "partly" | "no"; why_not?: string[]; unclear?: string[]; assumptions?: string[]; pairs?: string[] };
+  status: "draft" | "approved"; version: number; created_at: string | null; updated_at: string | null };
 export type Coverage = { instrument: string; timeframe: string; first: string; last: string; candles: number; with_spread: number };
 export type Job = { id: number; kind: "history_sync" | "backtest"; params: Record<string, unknown>; status: "queued" | "running" | "done" | "failed" | "cancelled";
   progress: number; message: string | null; error: string | null; attempts: number; created_at: string; finished_at: string | null;
