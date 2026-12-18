@@ -38,12 +38,29 @@ def _quotes() -> tuple[dict, str | None]:
 
 
 def make_broker(db: Session):
-    """The broker chosen in system_state. OANDA = practice account only (live refused until Phase 7)."""
+    """The broker chosen in system_state: simulated, or the user's OANDA account (demo or real money)."""
     s = get_settings()
-    if st.system_state(db).broker == "oanda_practice":
+    if st.system_state(db).broker in ("oanda_practice", "oanda_live"):
         from app.brokers.service import current_oanda
         return current_oanda(db)
     return PaperBroker(db, s.paper_slippage_pips)
+
+
+def _live_stop(db: Session, why: str) -> None:
+    """Real money and something looks wrong: emergency stop ON (not just new trades off), and an alert."""
+    sysrow = st.system_state(db)
+    if sysrow.emergency_stop:
+        return
+    sysrow.emergency_stop, sysrow.new_trades_enabled = True, False
+    db.commit()
+    from app.core.audit import audit
+    audit(db, "system", "system.emergency_stop", on=True, reason=f"real money: {why}"[:200])
+    try:
+        from app.notify.service import send
+        send(db, "risk_alerts", f"live-stop:{datetime.now(timezone.utc):%Y%m%d%H%M}", "Emergency stop ON (real money)",
+             f"{why}. No new trades will open. Check your OANDA account.")
+    except Exception:
+        db.rollback()
 
 
 def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str, list[str]]:
@@ -60,6 +77,8 @@ def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str,
     except BrokerError as e:
         sysrow.broker_error = str(e)
         db.commit()
+        if broker.live:
+            _live_stop(db, f"OANDA problem: {e}")
         return None, False, f"OANDA problem: {e}", [f"Broker: {e}"]
     sysrow.broker_ok_at, sysrow.broker_error = now, None
     db.commit()
@@ -68,6 +87,14 @@ def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str,
         notes.append(f"Reconciliation adopted {rec['adopted']} trade(s) confirmed at OANDA.")
     if rec["closed"]:
         notes.append(f"{rec['closed']} trade(s) closed at OANDA were recorded.")
+    if broker.live:
+        from app.brokers.service import live_problem
+        if rec["issues"]:
+            _live_stop(db, "Broker and platform records do not match")
+        problem = live_problem(db)
+        if problem:  # open real trades are still managed; only new ones are blocked
+            return summary, False, problem, notes + [f"No new real-money trades: {problem}"]
+        return summary, True, "OANDA real-money account connected and reconciled.", notes
     return summary, True, "OANDA practice connected and reconciled.", notes
 
 

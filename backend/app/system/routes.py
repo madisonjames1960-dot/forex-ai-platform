@@ -37,7 +37,8 @@ def status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
         "new_trades_enabled": st.new_trades_enabled,
         "broker": st.broker,
         "emergency_stop": st.emergency_stop,
-        "live_trading_available": False,  # unlocked only in Phase 7
+        "live_trading_available": s.live_trading_enabled,  # server switch LIVE_TRADING_ENABLED
+        "live_unlocked": s.live_trading_enabled and st.live_unlocked_at is not None,
         "data_provider": {"name": "oanda", "configured": s.oanda_configured, "environment": s.oanda_environment},
         "ai": {"provider": "gemini", "configured": bool(s.gemini_api_key), "model": s.gemini_model},
         "economic_calendar": {"name": calendar.provider_name(), "configured": calendar.configured()},

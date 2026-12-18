@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     oanda_api_token: str = ""
     oanda_account_id: str = ""
     oanda_environment: str = "practice"  # practice | live
+    # Real-money trading for users' own OANDA live accounts. Off unless the owner sets LIVE_TRADING_ENABLED=true.
+    live_trading_enabled: bool = False
 
     # Economic calendar. "forexfactory" (default): free weekly feed, no key. "financecalendar": needs
     # FINANCE_CALENDAR_API_KEY (Free Developer plan: 10 calls/day, 100/month, today..+6 days). "none": off.

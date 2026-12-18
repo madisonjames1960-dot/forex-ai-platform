@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth.deps import get_current_user
 from app.brokers import service as svc
 from app.core.audit import audit
+from app.core.config import get_settings
 from app.db.models import BrokerAccount, Position, User
 from app.db.session import get_db
 from app.execution.oanda_broker import BrokerError
@@ -38,7 +39,10 @@ def accounts(db: Session = Depends(get_db), user: User = Depends(get_current_use
     s = st.system_state(db)
     rows = db.scalars(select(BrokerAccount).order_by(BrokerAccount.id)).all()
     return {"accounts": [svc.as_dict(r, s.broker_account_id if s.broker != "paper" else None) for r in rows],
-            "broker": s.broker, "server_account": user.role == "owner"}
+            "broker": s.broker, "server_account": user.role == "owner",
+            "live_available": get_settings().live_trading_enabled,
+            "live_unlocked": get_settings().live_trading_enabled and s.live_unlocked_at is not None,
+            "live_problem": svc.live_problem(db) if get_settings().live_trading_enabled and s.live_unlocked_at else None}
 
 
 @router.post("", status_code=201)

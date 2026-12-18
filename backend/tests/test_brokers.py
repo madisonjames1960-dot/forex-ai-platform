@@ -27,11 +27,11 @@ def oanda_accounts(monkeypatch):
     used = []
     real_init = OandaBroker.__init__
 
-    def init(self, db, token, account_id, environment="practice", transport=None, timeout=10.0):
+    def init(self, db, token, account_id, environment="practice", transport=None, timeout=10.0, allow_live=False):
         used.append((token, account_id))
         book = books.get((token, account_id))
         handler = book.handler if book else (lambda req: httpx.Response(401, json={"errorMessage": "Insufficient authorization"}))
-        real_init(self, db, token, "001", environment, httpx.MockTransport(handler), timeout)
+        real_init(self, db, token, "001", environment, httpx.MockTransport(handler), timeout, allow_live)
 
     monkeypatch.setattr(OandaBroker, "__init__", init)
     return {"ann": books[(ANN_TOKEN, ANN_ACCOUNT)], "bob": books[(BOB_TOKEN, BOB_ACCOUNT)], "used": used}

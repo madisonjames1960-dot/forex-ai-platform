@@ -132,7 +132,7 @@ export function AccountPanel({ account, broker, label, error }: {
   account: PaperAccountInfo | null; broker: string | null; label: string | null; error: ApiError | null;
 }) {
   return (
-    <Card title="Account" right={broker && <Badge tone={broker === "oanda_practice" ? "accent" : "muted"}>{broker === "oanda_practice" ? "OANDA practice" : "Paper"}</Badge>} className="xl:p-4">
+    <Card title="Account" right={broker && <Badge tone={broker === "oanda_live" ? "warn" : broker === "oanda_practice" ? "accent" : "muted"}>{broker === "oanda_live" ? "Real money" : broker === "oanda_practice" ? "OANDA practice" : "Paper"}</Badge>} className="xl:p-4">
       {error && <ErrorNote error={error} />}
       {!account && !error && <Skeleton className="h-36" />}
       {account && (

@@ -1,4 +1,4 @@
-"""Users' own broker accounts. For now: OANDA (demo/practice). The API token is kept encrypted."""
+"""Users' own broker accounts: OANDA demo (practice) and, when the server allows it, live. Tokens are encrypted."""
 import re
 from datetime import datetime, timezone
 
@@ -40,14 +40,16 @@ def check_oanda(b: OandaBroker) -> dict:
 
 def connect_oanda(db: Session, environment: str, account_id: str, token: str, label: str) -> tuple[BrokerAccount, dict]:
     account_id, token = account_id.strip(), token.strip()
-    if environment != "practice":
+    if environment == "live" and not get_settings().live_trading_enabled:
         raise BrokerSetupError("Real-money accounts aren't switched on yet. Connect a demo (practice) account.", 403)
+    if environment not in ("practice", "live"):
+        raise BrokerSetupError("Choose demo or real money.")
     if not OANDA_ACCOUNT_RE.match(account_id):
         raise BrokerSetupError("That doesn't look like an OANDA account number (like 101-004-1234567-001).")
     if not (20 <= len(token) <= 200) or not re.match(r"^[A-Za-z0-9-]+$", token):
         raise BrokerSetupError("That doesn't look like an OANDA API token. Copy it again from OANDA's Hub.")
     try:
-        b = OandaBroker(db, token, account_id, environment)
+        b = OandaBroker(db, token, account_id, environment, allow_live=environment == "live")
     except BrokerError as e:
         raise BrokerSetupError(str(e))
     info = check_oanda(b)
@@ -68,7 +70,30 @@ def broker_for_account(db: Session, row: BrokerAccount) -> OandaBroker:
         token = crypto.decrypt(row.token_encrypted)
     except crypto.SecretError as e:
         raise BrokerError(str(e))
-    return OandaBroker(db, token, row.account_id, row.environment)
+    return OandaBroker(db, token, row.account_id, row.environment, allow_live=row.environment == "live")
+
+
+# Real money starts small: these caps must hold before any new real-money trade opens.
+LIVE_MAX_RISK_PER_TRADE_PCT = 0.25
+LIVE_MAX_DAILY_LOSS_PCT = 1.0
+
+
+def live_problem(db: Session) -> str | None:
+    """Why NEW real-money trades can't open right now, or None if they can. Open real trades are always
+    managed and can always be closed, whatever this says."""
+    if not get_settings().live_trading_enabled:
+        return "Real-money trading is switched off on this platform."
+    if st.system_state(db).live_unlocked_at is None:
+        return "Real-money trading is switched off. Turn it on in Settings first."
+    rs = st.risk_settings(db)
+    if float(rs.risk_per_trade_pct) > LIVE_MAX_RISK_PER_TRADE_PCT or float(rs.max_daily_loss_pct) > LIVE_MAX_DAILY_LOSS_PCT:
+        return (f"For real money, set risk per trade to {LIVE_MAX_RISK_PER_TRADE_PCT}% or less and the daily loss "
+                f"limit to {LIVE_MAX_DAILY_LOSS_PCT}% or less (Settings, Risk limits).")
+    return None
+
+
+def live_allowed(db: Session) -> bool:
+    return live_problem(db) is None
 
 
 def active_account(db: Session) -> BrokerAccount | None:

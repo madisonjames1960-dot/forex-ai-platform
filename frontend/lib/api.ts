@@ -99,7 +99,7 @@ export type Session = { name: string; active: boolean; local_time: string; hours
 export type SessionsResponse = { market_open: boolean; sessions: Session[]; utc_time: string };
 export type SystemStatus = {
   environment: string; phase: { current: number; name: string; next: string }; mode: string;
-  new_trades_enabled: boolean; emergency_stop: boolean; live_trading_available: boolean;
+  new_trades_enabled: boolean; emergency_stop: boolean; live_trading_available: boolean; live_unlocked?: boolean;
   data_provider: { name: string; configured: boolean; environment: string }; database: string;
   economic_calendar: { name: string; configured: boolean };
   ai: { provider: string; configured: boolean; model: string };
@@ -197,7 +197,7 @@ export type Deployment = { id: number; strategy: string; strategy_name: string; 
 export type TradingOverview = { account: PaperAccountInfo; price_error: string | null; controls: ControlsState;
   runner: { last_seen: string | null; seconds_ago: number | null; running: boolean; message: string | null };
   open_positions: PositionRow[]; deployments: Deployment[]; label: string;
-  broker: { name: "paper" | "oanda_practice"; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
+  broker: { name: "paper" | "oanda_practice" | "oanda_live"; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
 export type RiskCheck = { name: string; passed: boolean; detail: string };
 export type DecisionRow = { id: number; time: string; strategy: string; instrument: string; bar_time: string; direction: number;
   outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
@@ -248,4 +248,4 @@ export type BrokerAccount = {
   id: number; kind: "oanda"; environment: "practice" | "live"; label: string; account_id: string; token_hint: string;
   currency: string | null; checked_at: string | null; check_error: string | null; active: boolean;
 };
-export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server_account: boolean };
+export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server_account: boolean; live_available: boolean; live_unlocked: boolean; live_problem?: string | null };
