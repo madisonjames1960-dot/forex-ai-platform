@@ -57,7 +57,7 @@ class SystemState(Owned, Base):
     emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
     runner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | oanda_practice | oanda_live
+    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | <oanda|ctrader|metaapi>_<practice|live>
     # The user's saved broker connection used when broker is not "paper" (None = the owner's server settings).
     broker_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Real-money trading for this user: set only through the unlock steps on Settings, cleared by any lock.
@@ -410,7 +410,7 @@ class BrokerAccount(Owned, Base):
     """A broker account a user connected. The API token is stored encrypted and is never sent back."""
     __tablename__ = "broker_accounts"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(20))  # oanda
+    kind: Mapped[str] = mapped_column(String(20))  # oanda | ctrader | metaapi (MetaTrader 4/5)
     environment: Mapped[str] = mapped_column(String(10))  # practice (demo) | live (real money)
     label: Mapped[str] = mapped_column(String(80), default="")
     account_id: Mapped[str] = mapped_column(String(60))
@@ -419,6 +419,8 @@ class BrokerAccount(Owned, Base):
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     check_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Non-secret details per kind: MetaApi {region, login, server, platform, suffix}; cTrader {login, broker}.
+    extra: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("uq_broker_user_account", "user_id", "kind", "environment", "account_id", unique=True),)

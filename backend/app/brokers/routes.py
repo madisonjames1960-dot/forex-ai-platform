@@ -40,7 +40,7 @@ def accounts(db: Session = Depends(get_db), user: User = Depends(get_current_use
     rows = db.scalars(select(BrokerAccount).order_by(BrokerAccount.id)).all()
     return {"accounts": [svc.as_dict(r, s.broker_account_id if s.broker != "paper" else None) for r in rows],
             "broker": s.broker, "server_account": user.role == "owner",
-            "live_available": get_settings().live_trading_enabled,
+            "live_available": get_settings().live_trading_enabled, "kinds": svc.kinds_available(),
             "live_unlocked": get_settings().live_trading_enabled and s.live_unlocked_at is not None,
             "live_problem": svc.live_problem(db) if get_settings().live_trading_enabled and s.live_unlocked_at else None}
 
@@ -59,13 +59,75 @@ def connect(body: ConnectIn, db: Session = Depends(get_db), user: User = Depends
     return out
 
 
+class MetaApiIn(BaseModel):
+    environment: Literal["practice", "live"] = "practice"
+    platform: Literal["mt4", "mt5"] = "mt5"
+    login: str = Field(min_length=3, max_length=20)
+    password: str = Field(min_length=1, max_length=100)
+    server: str = Field(min_length=2, max_length=80)
+    label: str = Field(default="", max_length=80)
+
+
+@router.post("/metaapi", status_code=201)
+def connect_metaapi(body: MetaApiIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Adds a MetaTrader 4/5 account through MetaApi. The MT password goes to MetaApi only; it isn't stored here."""
+    try:
+        row, info = svc.connect_metaapi(db, body.environment, body.login, body.password, body.server, body.platform,
+                                        body.label)
+    except svc.BrokerSetupError as e:
+        db.rollback()
+        audit(db, user.email, "broker.connect_failed", kind="metaapi", environment=body.environment)
+        raise HTTPException(e.status, str(e))
+    audit(db, user.email, "broker.connected", kind="metaapi", environment=row.environment, account=body.login)
+    return svc.as_dict(row, None) | {"foreign_trades": info.get("foreign_trades") or 0, "connecting": info.get("connecting")}
+
+
+@router.get("/ctrader/start")
+def ctrader_start(user: User = Depends(get_current_user)):
+    """The cTrader sign-in page to send the user to."""
+    try:
+        return {"url": svc.ctrader_start(user.id)}
+    except svc.BrokerSetupError as e:
+        raise HTTPException(e.status, str(e))
+
+
+class CTraderFinishIn(BaseModel):
+    code: str = Field(min_length=4, max_length=400)
+    state: str = Field(min_length=10, max_length=2000)
+
+
+@router.post("/ctrader/finish")
+def ctrader_finish(body: CTraderFinishIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    try:
+        rows, skipped = svc.ctrader_finish(db, user.id, body.code, body.state)
+    except svc.BrokerSetupError as e:
+        db.rollback()
+        audit(db, user.email, "broker.connect_failed", kind="ctrader")
+        raise HTTPException(e.status, str(e))
+    # Check each new account once, so the list shows whether it works.
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        try:
+            info = svc.check_account(svc.broker_for_account(db, row))
+            row.checked_at, row.check_error, row.currency = now, None, info["currency"]
+        except (BrokerError, svc.BrokerSetupError) as e:
+            row.checked_at, row.check_error = now, str(e)
+        db.commit()
+        audit(db, user.email, "broker.connected", kind="ctrader", environment=row.environment, account=row.account_id)
+    active = st.system_state(db).broker_account_id
+    return {"accounts": [svc.as_dict(r, active) for r in rows], "skipped": skipped}
+
+
 @router.post("/{account}/check")
 def check(account: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     row = _get(db, account)
     now = datetime.now(timezone.utc)
     try:
         b = svc.broker_for_account(db, row)
-        info = svc.check_oanda(b)
+        if row.kind == "metaapi":
+            info = svc.finish_metaapi_check(row, b)
+        else:
+            info = svc.check_account(b)
         row.checked_at, row.check_error, row.currency = now, None, info["currency"]
     except (BrokerError, svc.BrokerSetupError) as e:
         row.checked_at, row.check_error = now, str(e)
@@ -85,6 +147,12 @@ def remove(account: int, db: Session = Depends(get_db), user: User = Depends(get
         s.broker_account_id = None
         if s.broker != "paper":
             s.broker, s.new_trades_enabled = "paper", False
+    if row.kind == "metaapi":  # stop it at MetaApi too, so it isn't billed for nothing
+        try:
+            svc.remove_metaapi(row)
+        except BrokerError as e:
+            db.rollback()
+            raise HTTPException(502, f"{e} Nothing was removed.")
     db.delete(row)
     db.commit()
     audit(db, user.email, "broker.removed", kind=row.kind, environment=row.environment, account=row.account_id)

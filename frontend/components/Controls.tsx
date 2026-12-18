@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { api, ApiError, ControlsState } from "@/lib/api";
+import { api, ApiError, brokerInfo, ControlsState } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 export const CONTROLS_EVENT = "fx-controls-changed";
@@ -37,7 +37,8 @@ export default function ControlsBar({ compact = false }: { compact?: boolean }) 
     }
   };
 
-  const mode = c.mode === "paper" ? (c.broker === "oanda_live" ? "REAL MONEY" : c.broker === "oanda_practice" ? "OANDA practice" : "Paper trading") : c.mode === "live" ? "LIVE" : "Analysis only";
+  const bi = brokerInfo(c.broker);
+  const mode = c.mode === "paper" ? (bi ? (bi.live ? "REAL MONEY" : `${bi.title} demo`) : "Paper trading") : c.mode === "live" ? "LIVE" : "Analysis only";
   return (
     <div className={compact ? "flex items-center gap-2" : "space-y-2"}>
       <div className={`flex items-center gap-1.5 text-xs ${compact ? "" : "rounded-lg border border-line px-2.5 py-1.5"}`}>

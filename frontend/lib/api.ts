@@ -197,7 +197,7 @@ export type Deployment = { id: number; strategy: string; strategy_name: string; 
 export type TradingOverview = { account: PaperAccountInfo; price_error: string | null; controls: ControlsState;
   runner: { last_seen: string | null; seconds_ago: number | null; running: boolean; message: string | null };
   open_positions: PositionRow[]; deployments: Deployment[]; label: string;
-  broker: { name: "paper" | "oanda_practice" | "oanda_live"; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
+  broker: { name: string; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
 export type RiskCheck = { name: string; passed: boolean; detail: string };
 export type DecisionRow = { id: number; time: string; strategy: string; instrument: string; bar_time: string; direction: number;
   outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
@@ -244,8 +244,18 @@ export type RiskMeter = { name: string; used: number; limit: number; unit: strin
 export type RiskUsage = { meters: RiskMeter[]; currency_exposure: { currency: string; positions: number; limit: number }[];
   risk_per_trade_pct: number; account: PaperAccountInfo };
 
+export type BrokerKind = "oanda" | "ctrader" | "metaapi";
 export type BrokerAccount = {
-  id: number; kind: "oanda"; environment: "practice" | "live"; label: string; account_id: string; token_hint: string;
-  currency: string | null; checked_at: string | null; check_error: string | null; active: boolean;
+  id: number; kind: BrokerKind; title: string; environment: "practice" | "live"; label: string; account_id: string; detail: string;
+  broker: string; token_hint: string; currency: string | null; checked_at: string | null; check_error: string | null; active: boolean;
 };
-export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server_account: boolean; live_available: boolean; live_unlocked: boolean; live_problem?: string | null };
+export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server_account: boolean; live_available: boolean; live_unlocked: boolean;
+  live_problem?: string | null; kinds: Record<BrokerKind, boolean> };
+
+// "oanda_live" -> { title: "OANDA", live: true }. Paper -> null.
+const BROKER_TITLES: Record<string, string> = { oanda: "OANDA", ctrader: "cTrader", metaapi: "MetaTrader" };
+export function brokerInfo(name: string | null | undefined): { title: string; live: boolean } | null {
+  if (!name || name === "paper") return null;
+  const i = name.lastIndexOf("_");
+  return { title: BROKER_TITLES[name.slice(0, i)] ?? name.slice(0, i), live: name.slice(i + 1) === "live" };
+}

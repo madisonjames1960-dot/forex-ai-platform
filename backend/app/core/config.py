@@ -29,6 +29,13 @@ class Settings(BaseSettings):
     oanda_environment: str = "practice"  # practice | live
     # Real-money trading for users' own OANDA live accounts. Off unless the owner sets LIVE_TRADING_ENABLED=true.
     live_trading_enabled: bool = False
+    # MetaTrader 4/5 accounts through MetaApi (metaapi.cloud, paid per account). Empty = option hidden.
+    metaapi_token: str = ""
+    metaapi_max_accounts: int = 1  # MetaTrader accounts allowed on the whole platform (each one costs at MetaApi)
+    # cTrader accounts through Spotware's Open API. Both empty = option hidden.
+    ctrader_client_id: str = ""
+    ctrader_client_secret: str = ""
+    ctrader_redirect_uri: str = ""  # empty = <APP_URL>/settings; must match the app's redirect URI at Spotware
 
     # Economic calendar. "forexfactory" (default): free weekly feed, no key. "financecalendar": needs
     # FINANCE_CALENDAR_API_KEY (Free Developer plan: 10 calls/day, 100/month, today..+6 days). "none": off.

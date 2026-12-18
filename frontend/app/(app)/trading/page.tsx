@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, BrokerAccounts, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
+import { api, ApiError, BrokerAccounts, brokerInfo, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -24,7 +24,8 @@ export default function TradingPage() {
   const [busy, setBusy] = useState(false);
   const [openDecision, setOpenDecision] = useState<number | null>(null);
   const d = ov.data;
-  const live = d?.broker.name === "oanda_live";
+  const bi = brokerInfo(d?.broker.name);
+  const live = !!bi?.live;
   const refreshOverview = ov.refresh;
   useEffect(() => {
     window.addEventListener(CONTROLS_EVENT, refreshOverview);
@@ -49,8 +50,8 @@ export default function TradingPage() {
 
   const setMode = (mode: "paper" | "analysis_only") => {
     const text = mode === "paper"
-      ? (live ? "Start REAL-MONEY trading? Enabled strategies will open real trades with your real money at OANDA when the risk engine approves them. You can lose money."
-        : d?.broker.real_broker ? "Start practice trading? Enabled strategies will send demo orders to your OANDA practice account. No real money is used."
+      ? (live ? `Start REAL-MONEY trading? Enabled strategies will open real trades with your real money at ${bi?.title ?? "your broker"} when the risk engine approves them. You can lose money.`
+        : d?.broker.real_broker ? `Start practice trading? Enabled strategies will send demo orders to your ${bi?.title ?? "broker"} demo account. No real money is used.`
         : "Start paper trading? Enabled strategies will open SIMULATED trades at live prices when the risk engine approves them. No real money is used.")
       : "Stop trading? No new trades will open. Open positions are still managed until they close.";
     if (window.confirm(text)) act(() => post("/api/system/mode", { mode }), mode === "paper" ? "Trading is on." : "Back to analysis only.");
@@ -73,7 +74,7 @@ export default function TradingPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">{live ? "Real-Money Trading (OANDA)" : d.broker.real_broker ? "Practice Trading (OANDA)" : "Paper Trading"}</h1>
+          <h1 className="text-2xl font-semibold">{live ? `Real-Money Trading (${bi?.title})` : d.broker.real_broker ? `Practice Trading (${bi?.title ?? "broker"})` : "Paper Trading"}</h1>
           <p className="text-sm text-muted">{d.label}</p>
         </div>
         <div className="flex gap-2">
@@ -90,10 +91,10 @@ export default function TradingPage() {
         <div className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">
           <p className="font-medium">Broker and platform records do not match. New trades were switched off.</p>
           <ul className="mt-1 list-disc pl-5">{d.broker.reconcile_issues.map((i) => <li key={i}>{i}</li>)}</ul>
-          <p className="mt-1 text-xs text-ink/80">Check the trades in your OANDA account, fix the cause, then switch new trades back on.</p>
+          <p className="mt-1 text-xs text-ink/80">Check the trades in your broker account, fix the cause, then switch new trades back on.</p>
         </div>
       )}
-      {d.broker.real_broker && d.broker.error && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">OANDA problem: {d.broker.error} New trades are blocked until the connection is healthy.</p>}
+      {d.broker.real_broker && d.broker.error && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">{bi?.title ?? "Broker"} problem: {d.broker.error} New trades are blocked until the connection is healthy.</p>}
       {d.controls.emergency_stop && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">Emergency stop is ON. No new trades will open.</p>}
 
       <div className={`rounded-xl border p-3 text-sm ${d.runner.running ? "border-up/30 bg-up/10" : "border-warn/30 bg-warn/10"}`}>
@@ -107,7 +108,7 @@ export default function TradingPage() {
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat label={a.simulated ? "Balance (simulated)" : live ? "Balance (OANDA real money)" : "Balance (OANDA practice)"} value={usd(a.balance)} />
+        <Stat label={a.simulated ? "Balance (simulated)" : `Balance (${bi?.title ?? "broker"} ${live ? "real money" : "demo"})`} value={usd(a.balance)} />
         <Stat label="Equity" value={usd(a.equity)} />
         <Stat label="Open P/L" value={usd(a.unrealised)} cls={tone(a.unrealised)} />
         <Stat label="Today" value={usd(a.today_pnl)} cls={tone(a.today_pnl)} />
@@ -127,12 +128,12 @@ export default function TradingPage() {
             { key: "paper", title: "Simulated (paper)", hint: "Fills simulated at live prices", on: d.broker.name === "paper", body: { broker: "paper" },
               ok: "Now using simulated fills.", ask: "Go back to simulated fills inside the platform? Only allowed with no open positions." },
             ...accs.map((x) => ({
-              key: `acc-${x.id}`, title: x.label || "OANDA demo", hint: `OANDA demo ${x.account_id}`, on: x.active, body: { broker: "oanda_practice", account: x.id },
+              key: `acc-${x.id}`, title: x.label || `${x.title} demo`, hint: `${x.title} demo ${x.account_id}`, on: x.active, body: { broker: x.broker, account: x.id },
               ok: `Now using ${x.label || x.account_id}.`,
-              ask: `Use your OANDA demo account ${x.label || x.account_id}? Approved trades will be sent to OANDA as real demo orders (no real money). Only allowed with no open positions. New trades stay off until you switch them on.`,
+              ask: `Use your ${x.title} demo account ${x.label || x.account_id}? Approved trades will be sent to ${x.title} as real demo orders (no real money). Only allowed with no open positions. New trades stay off until you switch them on.`,
             })),
             ...liveAccs.map((x) => ({
-              key: `live-${x.id}`, title: x.label || "OANDA real money", hint: `REAL MONEY ${x.account_id}`, on: x.active, body: { broker: "oanda_live", account: x.id },
+              key: `live-${x.id}`, title: x.label || `${x.title} real money`, hint: `REAL MONEY ${x.title} ${x.account_id}`, on: x.active, body: { broker: x.broker, account: x.id },
               ok: `Now using your REAL-MONEY account ${x.label || x.account_id}. New trades are off until you switch them on.`, ask: "", live: true,
             })),
             ...(brokers.data?.server_account ? [{
@@ -162,7 +163,7 @@ export default function TradingPage() {
         })()}
         <p className="mt-2 text-xs text-muted">
           {brokers.data && brokers.data.accounts.length === 0 && !brokers.data.server_account
-            ? <>To place real demo orders, add your OANDA demo account in <Link className="underline" href="/settings">Settings</Link>. </>
+            ? <>To place real demo orders, add your broker demo account in <Link className="underline" href="/settings">Settings</Link>. </>
             : <>Add or remove accounts in <Link className="underline" href="/settings">Settings</Link>. </>}
           {brokers.data?.live_available ? (brokers.data.live_unlocked ? "Real money is on for you." : "Real money is off for you. You can turn it on in Settings.") : "Real-money accounts are not switched on yet."}
         </p>
@@ -181,7 +182,7 @@ export default function TradingPage() {
                   const dp = decimals(p.instrument);
                   return (
                     <tr key={p.id} className="border-b border-line/60 last:border-0">
-                      <td className="px-4 py-2 sm:pl-0"><span className={p.direction === 1 ? "text-up" : "text-down"}>{p.direction === 1 ? "Buy" : "Sell"}</span> {p.instrument.replace("_", "/")} {p.simulated ? <Badge>SIM</Badge> : <Badge tone="accent">OANDA #{p.broker_trade_id}</Badge>}</td>
+                      <td className="px-4 py-2 sm:pl-0"><span className={p.direction === 1 ? "text-up" : "text-down"}>{p.direction === 1 ? "Buy" : "Sell"}</span> {p.instrument.replace("_", "/")} {p.simulated ? <Badge>SIM</Badge> : <Badge tone="accent">{bi?.title ?? "Broker"} #{p.broker_trade_id}</Badge>}</td>
                       <td className="px-2 text-xs text-muted">{p.strategy}</td>
                       <td className="num px-2 text-right">{p.units.toLocaleString()}</td>
                       <td className="num px-2 text-right">{p.entry_price.toFixed(dp)}</td>

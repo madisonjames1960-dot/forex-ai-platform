@@ -218,7 +218,7 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
 4. Live-specific dashboard banner, separate live analytics, and a kill switch that also closes all positions.
 5. Never reachable from chat or AI.
 
-## Multi-user + own broker accounts (Dec 18 2026, branch `multi-user`, NOT merged to main yet)
+## Multi-user + own broker accounts (Dec 18 2026, merged to main)
 Owner asked: other people can sign up, and demo and real accounts work.
 - Stage 1 (b6e8493): every user-owned table has user_id (`app/core/tenant.py`: `Owned` mixin, queries filtered
   to the bound user automatically, new rows stamped, unbound writes raise). Migration c9d1e2f3a4b5 gives all
@@ -236,3 +236,24 @@ Owner asked: other people can sign up, and demo and real accounts work.
   every cycle and again inside OandaBroker.open. Broker error or reconciliation mismatch on real money ->
   emergency stop ON + alert. Open real trades are always managed and closable even after it is switched off.
   The AI/chat cannot turn any of this on. Do not set LIVE_TRADING_ENABLED without the owner's yes.
+
+## Stage 5: MetaTrader (MetaApi) + cTrader (Dec 18 2026, owner said "both")
+- Owner set LIVE_TRADING_ENABLED=true (his and a few friends' private use).
+- `RealBroker` base in `app/execution/oanda_broker.py`; OandaBroker, MetaApiBroker (`metaapi_broker.py`) and
+  CTraderBroker (`ctrader_broker.py`) share it. Same safeguards for all: live needs the user's unlock, orders are
+  idempotent by client id (MetaApi clientId / cTrader label), lost answers are looked up before anything else,
+  positions come only from the broker's own record, any real-money broker error turns on the emergency stop.
+- Broker names are `{kind}_{practice|live}` (`app/brokers/service.py` BROKER_NAMES). broker_accounts.extra (JSON,
+  migration d4e6f8a1b2c3) holds per-kind details.
+- MetaApi: REST only. The MT password is sent to MetaApi at connect and never stored here. Removing the account
+  here also removes it at MetaApi (stops its charge). METAAPI_MAX_ACCOUNTS caps all users together (default 1).
+  Symbol suffix (EURUSD.a etc.) is found on the first check. Lots round DOWN to the symbol's step; orders below
+  the smallest lot are skipped.
+- cTrader: JSON over WebSocket (port 5036). OAuth: /api/brokers/ctrader/start -> cTrader -> /settings?code&state
+  -> /api/brokers/ctrader/finish. Tokens encrypted per account; the refresh token rotates, so all accounts of one
+  grant are updated together. Real cTrader accounts are skipped while LIVE_TRADING_ENABLED is off.
+- Tests: 241 pass (MetaApi and cTrader against fakes built from their docs). NOT yet verified against the real
+  services: the sandbox can't reach them and the keys are the owner's to create.
+- Owner to do: METAAPI_TOKEN (metaapi.cloud, 7-day trial then about $30 a month per account) and
+  CTRADER_CLIENT_ID / CTRADER_CLIENT_SECRET (openapi.ctrader.com app, redirect URI https://forexai.site/settings)
+  on forex-ai-api, then redeploy.

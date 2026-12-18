@@ -13,3 +13,4 @@ numpy==2.5.3
 pandas==3.0.5
 pywebpush==2.5.0
 cryptography==51.0.1
+websockets==17.4
