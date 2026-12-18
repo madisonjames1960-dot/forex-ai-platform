@@ -1,4 +1,5 @@
-"""OANDA v20 broker adapter (PRACTICE accounts only until Phase 7).
+"""OANDA v20 broker adapter. Practice accounts; live (real money) only when the caller allows it, and new
+orders on a live account only while LIVE_TRADING_ENABLED is on and the user has unlocked real money.
 
 Rules:
 - Every order carries our client ID (trade clientExtensions.id). Before sending, and after any unclear
@@ -57,9 +58,11 @@ class OandaBroker(Broker):
     name = "oanda_practice"
 
     def __init__(self, db: Session, token: str, account_id: str, environment: str = "practice",
-                 transport: httpx.BaseTransport | None = None, timeout: float = 10.0):
-        if environment != "practice":
-            raise BrokerError("Only OANDA PRACTICE accounts are allowed until Phase 7 (controlled live deployment).")
+                 transport: httpx.BaseTransport | None = None, timeout: float = 10.0, allow_live: bool = False):
+        if environment not in ("practice", "live") or (environment == "live" and not allow_live):
+            raise BrokerError("Only OANDA PRACTICE accounts are allowed here.")
+        self.live = environment == "live"
+        self.name = "oanda_live" if self.live else "oanda_practice"
         if not token or not account_id:
             raise BrokerError("OANDA is not connected. Add OANDA_API_TOKEN and OANDA_ACCOUNT_ID.")
         self.db, self.account_id = db, account_id
@@ -128,6 +131,10 @@ class OandaBroker(Broker):
         return pos
 
     def open(self, *, client_order_id, instrument, direction, units, stop, target, quote, meta, now):
+        if self.live:  # last check before real money moves: server switch on and the user unlocked it
+            from app.brokers.service import live_allowed
+            if not live_allowed(self.db):
+                raise BrokerRejected("Real-money trading is switched off.")
         if not ID_RE.match(client_order_id):
             raise BrokerRejected("Invalid client order id.")
         local = self.db.scalar(select(Position).where(Position.client_order_id == client_order_id))

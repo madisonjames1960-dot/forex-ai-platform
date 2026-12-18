@@ -63,7 +63,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
     quotes, err = _quotes()
     sysrow = st.system_state(db)
     summary, broker_live_error = None, None
-    if sysrow.broker == "oanda_practice":
+    if sysrow.broker in ("oanda_practice", "oanda_live"):
         from app.execution.oanda_broker import BrokerError
         from app.trading.cycle import make_broker
         try:
@@ -90,7 +90,8 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
                          "ai_review": d.ai_review,
                          "backtest_run_id": d.backtest_run_id,
                          "last_bar_time": d.last_bar_time.isoformat() if d.last_bar_time else None} for d in deps],
-        "label": ("OANDA PRACTICE account: real demo orders at OANDA, no real money." if sysrow.broker == "oanda_practice"
+        "label": ("OANDA REAL-MONEY account: orders use real money." if sysrow.broker == "oanda_live"
+                  else "OANDA PRACTICE account: real demo orders at OANDA, no real money." if sysrow.broker == "oanda_practice"
                   else "Paper trading: all fills are SIMULATED at live prices. No real money is involved."),
     }
 
@@ -171,9 +172,10 @@ def _close_at_market(db: Session, positions: list[Position], user: User, reason:
     done = []
     s = get_settings()
     for p in positions:
-        if p.broker == "oanda_practice":
+        if p.broker in ("oanda_practice", "oanda_live"):
             try:
-                OandaBroker(db, s.oanda_api_token, s.oanda_account_id, s.oanda_environment).close(p, None, reason, now)
+                from app.brokers.service import current_oanda
+                current_oanda(db).close(p, None, reason, now)
             except BrokerError as e:
                 raise HTTPException(502, f"OANDA could not close {p.instrument}: {e}")
             audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, broker=p.broker,
@@ -339,6 +341,11 @@ def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depen
         raise HTTPException(409, "Release the emergency stop first.")
     if body.on and s.mode == "analysis_only":
         raise HTTPException(409, "Switch to paper trading mode first.")
+    if body.on and s.broker == "oanda_live":
+        from app.brokers.service import live_problem
+        problem = live_problem(db)
+        if problem:
+            raise HTTPException(403, problem)
     s.new_trades_enabled = body.on
     db.commit()
     audit(db, user.email, "system.new_trades", on=body.on)
@@ -346,39 +353,112 @@ def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depen
 
 
 class BrokerIn(BaseModel):
-    broker: Literal["paper", "oanda_practice"]
+    broker: Literal["paper", "oanda_practice", "oanda_live"]
+    account: int | None = None  # one of your connected broker accounts; empty = the server's (owner only, practice)
 
 
 @router.post("/api/system/broker")
 def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """Switch between simulated fills and the OANDA PRACTICE account. Only with no open positions."""
+    """Switch between simulated fills and one of your OANDA accounts. Only with no open positions.
+    A real-money account also needs the server switch on and real money unlocked by this user."""
+    from app.brokers import service as brokers
+    from app.db.models import BrokerAccount
     from app.execution.oanda_broker import BrokerError, OandaBroker
     s = st.system_state(db)
-    if s.broker == body.broker:
-        return {"broker": s.broker}
+    account_id = body.account if body.broker != "paper" else None
+    if s.broker == body.broker and (body.broker == "paper" or s.broker_account_id == account_id):
+        return {"broker": s.broker, "account": s.broker_account_id}
     if db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
         raise HTTPException(409, "Close all open positions before switching broker.")
-    if body.broker == "oanda_practice":
-        cfg = get_settings()
-        if cfg.oanda_environment != "practice":
-            raise HTTPException(403, "OANDA_ENVIRONMENT is 'live'. Only practice accounts are allowed until Phase 7.")
+    if body.broker == "oanda_live":
+        problem = brokers.live_problem(db)
+        if problem:
+            raise HTTPException(403, problem)
+        if account_id is None:
+            raise HTTPException(422, "Choose which real-money account to use.")
+    if body.broker != "paper":
+        if account_id is not None:
+            row = db.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id))
+            if row is None:
+                raise HTTPException(404, "No such broker account.")
+            want = "live" if body.broker == "oanda_live" else "practice"
+            if row.environment != want:
+                raise HTTPException(409, "That account is a real-money account." if want == "practice" else "That account is a demo account.")
+            try:
+                b = brokers.broker_for_account(db, row)
+            except BrokerError as e:
+                raise HTTPException(409, str(e))
+        else:
+            if user.role != "owner":
+                raise HTTPException(409, "Connect your OANDA demo account first (Settings, Broker accounts).")
+            cfg = get_settings()
+            if cfg.oanda_environment != "practice":
+                raise HTTPException(403, "OANDA_ENVIRONMENT is 'live'. The server's own account is used for practice only.")
+            try:
+                b = OandaBroker(db, cfg.oanda_api_token, cfg.oanda_account_id, cfg.oanda_environment)
+            except BrokerError as e:
+                raise HTTPException(502, f"Cannot use OANDA practice: {e}")
         try:
-            b = OandaBroker(db, cfg.oanda_api_token, cfg.oanda_account_id, cfg.oanda_environment)
-            summ = b.summary()
-            trades = b.open_trades()
-        except BrokerError as e:
-            raise HTTPException(502, f"Cannot use OANDA practice: {e}")
-        if summ.currency != "USD":
-            raise HTTPException(409, f"Account currency is {summ.currency}; this platform needs a USD practice account.")
-        foreign = [t for t in trades if not (t.get("clientExtensions") or {}).get("id", "").startswith("fxai-")]
-        if foreign:
-            raise HTTPException(409, f"The practice account has {len(foreign)} open trade(s) not made by this platform. Close them in OANDA first.")
+            info = brokers.check_oanda(b)
+        except brokers.BrokerSetupError as e:
+            raise HTTPException(e.status, str(e))
+        if info["foreign_trades"]:
+            raise HTTPException(409, f"This account has {info['foreign_trades']} open trade(s) not made by this platform. Close them in OANDA first.")
     before = s.broker
-    s.broker, s.reconcile_issues, s.broker_error = body.broker, [], None
+    s.broker, s.broker_account_id, s.reconcile_issues, s.broker_error = body.broker, account_id, [], None
     s.new_trades_enabled = False  # switch new trades on again on purpose after checking the new broker
     db.commit()
-    audit(db, user.email, "system.broker", before=before, after=body.broker)
-    return {"broker": s.broker, "new_trades_enabled": False}
+    audit(db, user.email, "system.broker", before=before, after=body.broker, account=account_id)
+    return {"broker": s.broker, "account": account_id, "new_trades_enabled": False}
+
+
+LIVE_PHRASE = "REAL MONEY"
+
+
+class LiveUnlockIn(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+    confirm_text: str = Field(max_length=40)
+
+
+@router.post("/api/system/live-unlock")
+def live_unlock(body: LiveUnlockIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The user's own opt-in to real money. Needs the server switch, their password and the typed phrase."""
+    from app.core.security import verify_password
+    if not get_settings().live_trading_enabled:
+        raise HTTPException(403, "Real-money trading is not available on this platform yet.")
+    if body.confirm_text.strip().upper() != LIVE_PHRASE:
+        raise HTTPException(422, f"Type {LIVE_PHRASE} to confirm.")
+    from datetime import timedelta
+    from sqlalchemy import func
+    from app.db.models import AuditLog
+    tries = db.scalar(select(func.count(AuditLog.id)).where(
+        AuditLog.action == "system.live_unlock_failed", AuditLog.actor == user.email,
+        AuditLog.created_at >= datetime.now(timezone.utc) - timedelta(minutes=15))) or 0
+    if tries >= 5:
+        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
+    if not verify_password(body.password, user.password_hash):
+        audit(db, user.email, "system.live_unlock_failed")
+        raise HTTPException(403, "Wrong password.")
+    s = st.system_state(db)
+    s.live_unlocked_at = datetime.now(timezone.utc)
+    db.commit()
+    audit(db, user.email, "system.live_unlocked")
+    return {"live_unlocked": True}
+
+
+@router.post("/api/system/live-lock")
+def live_lock(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Turns real money off for this user at once. New trades stop; open real trades are still managed
+    (and can be closed); with none open, the user goes back to simulated trading."""
+    s = st.system_state(db)
+    s.live_unlocked_at = None
+    if s.broker == "oanda_live":
+        s.new_trades_enabled = False
+        if not db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
+            s.broker, s.broker_account_id = "paper", None
+    db.commit()
+    audit(db, user.email, "system.live_locked")
+    return {"live_unlocked": False, "broker": s.broker}
 
 
 # ---------------- risk settings ----------------

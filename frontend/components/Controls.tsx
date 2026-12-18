@@ -37,7 +37,7 @@ export default function ControlsBar({ compact = false }: { compact?: boolean }) 
     }
   };
 
-  const mode = c.mode === "paper" ? (c.broker === "oanda_practice" ? "OANDA practice" : "Paper trading") : c.mode === "live" ? "LIVE" : "Analysis only";
+  const mode = c.mode === "paper" ? (c.broker === "oanda_live" ? "REAL MONEY" : c.broker === "oanda_practice" ? "OANDA practice" : "Paper trading") : c.mode === "live" ? "LIVE" : "Analysis only";
   return (
     <div className={compact ? "flex items-center gap-2" : "space-y-2"}>
       <div className={`flex items-center gap-1.5 text-xs ${compact ? "" : "rounded-lg border border-line px-2.5 py-1.5"}`}>

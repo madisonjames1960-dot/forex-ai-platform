@@ -9,17 +9,17 @@ import { useServerWake } from "@/lib/useServerWake";
 
 export default function LoginPage() {
   const router = useRouter();
-  const [needsSetup, setNeedsSetup] = useState(false);
+  const [status, setStatus] = useState({ needs_setup: false, signups_open: false, email_ready: false });
   const wake = useServerWake();
 
   useEffect(() => {
-    api<{ needs_setup: boolean }>("/api/auth/setup-status").then((r) => setNeedsSetup(r.needs_setup)).catch(() => {});
+    api<typeof status>("/api/auth/setup-status").then(setStatus).catch(() => {});
   }, []);
 
   return (
     <AuthForm
       title="Sign in"
-      subtitle="Owner access to your trading intelligence platform."
+      subtitle="Welcome back to your trading intelligence platform."
       notice={wake.ready ? null : <ServerStatus wake={wake} />}
       submitLabel="Sign in"
       fields={[
@@ -34,7 +34,10 @@ export default function LoginPage() {
         router.replace("/overview");
       }}
       footer={<>
-        {needsSetup && <p className="mb-2">First time here? <Link className="text-accent-2 underline" href="/setup">Create the owner account</Link></p>}
+        {status.needs_setup && <p className="mb-2">First time here? <Link className="text-accent-2 underline" href="/setup">Create the owner account</Link></p>}
+        {status.signups_open && <p className="mb-2">New here? <Link className="text-accent-2 underline" href="/signup">Create an account</Link></p>}
+        {status.email_ready && <p className="mb-2"><Link className="underline hover:text-ink" href="/forgot">Forgot password?</Link>
+          {" · "}<Link className="underline hover:text-ink" href="/verify">Didn&apos;t get the email?</Link></p>}
         <Link className="underline hover:text-ink" href="/">What is Forex AI?</Link>
       </>}
     />

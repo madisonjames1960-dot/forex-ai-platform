@@ -35,7 +35,7 @@ def test_tick_runs_cycle_and_jobs(client, auth, cron_secret, fake):
     r = client.post("/api/cron/tick", headers={"Authorization": f"Bearer {cron_secret}"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert "notes" in body["cycle"] and body["job_slices"] == 0
+    assert body["users"] == 0 and body["job_slices"] == 0  # nobody is paper trading yet
     assert client.get(f"/api/cron/tick?key={cron_secret}").status_code == 200  # simple schedulers can use ?key=
 
 

@@ -28,12 +28,7 @@ def configured() -> bool:
 
 
 def settings_row(db: Session) -> NotificationSettings:
-    row = db.get(NotificationSettings, 1)
-    if row is None:
-        row = NotificationSettings(id=1, trade_opened=True, trade_closed=True, risk_alerts=True, ai_vetoes=False)
-        db.add(row)
-        db.commit()
-    return row
+    return st._one(db, NotificationSettings, trade_opened=True, trade_closed=True, risk_alerts=True, ai_vetoes=False)
 
 
 def _default_sender(sub: PushSubscription, payload: str) -> int:
@@ -88,7 +83,7 @@ def after_cycle(db: Session, started_at: datetime) -> int:
     since = started_at - timedelta(minutes=2)
     for d in db.scalars(select(Decision).where(Decision.created_at >= since)).all():
         if d.outcome == "approved" and d.position_id:
-            p = db.get(Position, d.position_id)
+            p = db.scalar(select(Position).where(Position.id == d.position_id))
             if p:
                 where = "SIMULATED" if p.simulated else "OANDA practice"
                 n += send(db, "trade_opened", f"open:{p.id}",

@@ -1,12 +1,12 @@
 def test_setup_requires_correct_key(client):
-    assert client.get("/api/auth/setup-status").json() == {"needs_setup": True}
+    assert client.get("/api/auth/setup-status").json()["needs_setup"] is True
     r = client.post("/api/auth/setup", json={"setup_key": "wrong", "name": "X", "email": "a@b.com",
                                              "password": "a-strong-pass-123"})
     assert r.status_code == 403
 
 
 def test_setup_only_once(client, auth):
-    assert client.get("/api/auth/setup-status").json() == {"needs_setup": False}
+    assert client.get("/api/auth/setup-status").json()["needs_setup"] is False
     r = client.post("/api/auth/setup", json={"setup_key": "test-setup-key", "name": "Y", "email": "y@b.com",
                                              "password": "a-strong-pass-123"})
     assert r.status_code == 409

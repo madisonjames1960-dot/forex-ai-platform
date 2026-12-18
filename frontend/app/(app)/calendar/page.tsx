@@ -1,7 +1,7 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, CalendarResponse } from "@/lib/api";
+import { api, ApiError, CalendarResponse, savedUser } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const CCYS = ["USD", "EUR", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"];
@@ -26,6 +26,8 @@ export default function CalendarPage() {
   const cal = usePolling(() => api<CalendarResponse>(`/api/calendar${ccy ? `?currency=${ccy}` : ""}`), 300000, ccy ?? "all", "calendar");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [owner, setOwner] = useState(false);
+  useEffect(() => { queueMicrotask(() => setOwner(savedUser.get()?.role === "owner")); }, []);
   const d = cal.data;
 
   const refresh = async () => {
@@ -61,7 +63,7 @@ export default function CalendarPage() {
       )}
 
       {d?.configured && (
-        <Card title="Source" right={<Button variant="ghost" onClick={refresh} disabled={busy}>{busy ? "Refreshing..." : "Refresh now"}</Button>}>
+        <Card title="Source" right={owner && <Button variant="ghost" onClick={refresh} disabled={busy}>{busy ? "Refreshing..." : "Refresh now"}</Button>}>
           <div className="space-y-1 text-sm">
             <p className="font-medium">{SOURCE[d.usage.provider] ?? d.usage.provider}</p>
             <p>{d.refresh.refreshed ? "Just refreshed." : REASON[d.refresh.reason || ""] ?? ""}{(d.refresh.reason === "error" || d.refresh.reason === "backoff") && d.refresh.message ? ` ${d.refresh.message}` : ""}</p>

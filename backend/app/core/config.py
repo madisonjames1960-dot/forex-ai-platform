@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     oanda_api_token: str = ""
     oanda_account_id: str = ""
     oanda_environment: str = "practice"  # practice | live
+    # Real-money trading for users' own OANDA live accounts. Off unless the owner sets LIVE_TRADING_ENABLED=true.
+    live_trading_enabled: bool = False
 
     # Economic calendar. "forexfactory" (default): free weekly feed, no key. "financecalendar": needs
     # FINANCE_CALENDAR_API_KEY (Free Developer plan: 10 calls/day, 100/month, today..+6 days). "none": off.
@@ -69,6 +71,16 @@ class Settings(BaseSettings):
     # Data quality
     price_stale_seconds: int = 30
     price_cache_seconds: float = 2.0
+
+    # Email (sign-up confirmation, password reset) through Resend. Empty key = no emails: new users then
+    # wait for the owner to approve them on the Admin page, and password reset is not offered.
+    resend_api_key: str = ""
+    email_from: str = "Forex AI <no-reply@forexai.site>"
+    # Website address used in email links. Empty = the first address in FRONTEND_ORIGINS.
+    app_url: str = ""
+
+    # Fernet key for saved broker API tokens. Empty = derived from JWT_SECRET.
+    encryption_key: str = ""
 
     # Login protection
     login_max_failures: int = 5

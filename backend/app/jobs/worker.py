@@ -5,6 +5,7 @@ import time
 import traceback
 
 from app.db.session import get_db
+from app.core.tenant import bind
 from app.jobs import queue
 
 log = logging.getLogger("worker")
@@ -27,6 +28,7 @@ def run_once(deadline: float | None = None) -> bool:
         job = queue.claim(db)
         if job is None:
             return False
+        bind(db, job.user_id)  # the job only sees and saves its owner's data
         ctx = queue.JobContext(db, job, deadline)
         fn = HANDLERS.get(job.kind)
         try:

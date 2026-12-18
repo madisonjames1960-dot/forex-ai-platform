@@ -1,3 +1,4 @@
+import os
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -6,6 +7,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.admin.routes import router as admin_router
+from app.brokers.routes import router as brokers_router
 from app.ai.routes import router as ai_router
 from app.analysis.routes import router as analysis_router
 from app.auth.routes import router as auth_router
@@ -32,7 +35,8 @@ _first_request = True
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if get_settings().auto_migrate:
+    # Preview builds share the live database, so only the live (production) build may change its tables.
+    if get_settings().auto_migrate and os.environ.get("VERCEL_ENV", "production") == "production":
         try:
             from app.db.migrate import upgrade_head
             upgrade_head()
@@ -98,6 +102,8 @@ def create_app() -> FastAPI:
     app.include_router(ai_router)
     app.include_router(push_router)
     app.include_router(cron_router)
+    app.include_router(admin_router)
+    app.include_router(brokers_router)
     return app
 
 

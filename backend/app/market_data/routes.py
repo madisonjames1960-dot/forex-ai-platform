@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.auth.deps import get_current_user
+from app.auth.deps import get_current_user, require_owner
 from app.core.audit import audit
 from app.db.models import User
 from app.db.session import get_db
@@ -56,7 +56,7 @@ def sessions(_: User = Depends(get_current_user)):
 
 
 @router.post("/provider/test")
-def test_provider(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def test_provider(db: Session = Depends(get_db), user: User = Depends(require_owner)):
     try:
         result = service.get_adapter().test_connection()
     except ProviderError as e:

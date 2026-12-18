@@ -11,9 +11,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 import httpx
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.tenant import current_user_id
 from app.db.models import AIUsage
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -123,23 +125,43 @@ def _today() -> datetime:
     return datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def usage_today(db: Session) -> dict:
-    row = db.get(AIUsage, _today())
+def _row(db: Session) -> AIUsage | None:
+    return db.scalar(select(AIUsage).where(AIUsage.day == _today()))  # this user's row (see core.tenant)
+
+
+def platform_calls_today(db: Session) -> int:
+    return int(db.scalar(select(func.coalesce(func.sum(AIUsage.calls), 0)).where(AIUsage.day == _today())
+                         .execution_options(all_users=True)) or 0)
+
+
+def user_limit(db: Session) -> int:
+    """The owner shares the whole platform budget; everyone else has a smaller daily allowance."""
+    from app.core.platform import is_owner, platform_settings
     lim = get_settings().ai_daily_call_limit
-    return {"calls": row.calls if row else 0, "limit": lim, "input_tokens": row.input_tokens if row else 0,
+    if is_owner(db, current_user_id(db)):
+        return lim
+    return min(lim, platform_settings(db).ai_user_daily_limit)
+
+
+def usage_today(db: Session) -> dict:
+    row = _row(db)
+    return {"calls": row.calls if row else 0, "limit": user_limit(db), "input_tokens": row.input_tokens if row else 0,
             "output_tokens": row.output_tokens if row else 0, "errors": row.errors if row else 0,
-            "last_error": row.last_error if row else None}
+            "last_error": row.last_error if row else None,
+            "platform_calls": platform_calls_today(db), "platform_limit": get_settings().ai_daily_call_limit}
 
 
 def call(db: Session, system: str, contents: list[dict], tools=None, json_output=False, **opts) -> LLMResponse:
     """Budget-checked, counted call. opts (timeout, low_media) are passed only when given."""
-    row = db.get(AIUsage, _today())
+    row = _row(db)
     if row is None:
         row = AIUsage(day=_today(), calls=0, input_tokens=0, output_tokens=0, errors=0)
         db.add(row)
         db.commit()
-    if row.calls >= get_settings().ai_daily_call_limit:
-        raise LLMError("Daily AI call limit reached (set by AI_DAILY_CALL_LIMIT). It resets at midnight UTC.")
+    if row.calls >= user_limit(db):
+        raise LLMError("Your daily AI limit is used up. It resets at midnight UTC.")
+    if platform_calls_today(db) >= get_settings().ai_daily_call_limit:
+        raise LLMError("The platform's daily AI limit is used up (set by AI_DAILY_CALL_LIMIT). It resets at midnight UTC.")
     client = get_client()
     row.calls += 1
     db.commit()

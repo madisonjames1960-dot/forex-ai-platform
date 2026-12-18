@@ -247,7 +247,8 @@ def test_broker_switch_guards(client, auth, db, fake, oanda, monkeypatch):
     assert r.status_code == 409 and "not made by this platform" in r.json()["detail"]
     monkeypatch.setattr(get_settings(), "oanda_environment", "live")
     assert client.post("/api/system/broker", headers=auth, json={"broker": "oanda_practice"}).status_code == 403
-    assert client.post("/api/system/broker", headers=auth, json={"broker": "oanda_live"}).status_code == 422
+    r = client.post("/api/system/broker", headers=auth, json={"broker": "oanda_live"})
+    assert r.status_code == 403 and "Real-money" in r.json()["detail"]  # off unless the server switch is on
 
 
 def test_live_environment_refused_by_adapter(db):

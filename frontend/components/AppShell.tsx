@@ -2,9 +2,11 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ApiError, api, savedUser, token } from "@/lib/api";
+import { ApiError, api, savedUser, token, type CachedUser } from "@/lib/api";
 import ControlsBar from "./Controls";
 import InstallApp from "./InstallApp";
+
+const ADMIN = { href: "/admin", label: "Admin", icon: "M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0" };
 
 const NAV = [
   { href: "/overview", label: "Overview", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
@@ -49,7 +51,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   // Open at once with the name saved on this device; the server check below runs in the background.
-  const [user, setUser] = useState<{ name: string; email: string } | null>(null);
+  const [user, setUser] = useState<CachedUser | null>(null);
   const [waking, setWaking] = useState(false);
 
   useEffect(() => {
@@ -60,7 +62,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     const cached = savedUser.get();
     if (cached) queueMicrotask(() => setUser((u) => u ?? cached));
     const slow = setTimeout(() => setWaking(true), 3000);
-    api<{ name: string; email: string }>("/api/auth/me")
+    api<CachedUser>("/api/auth/me")
       .then((u) => {
         setUser(u);
         savedUser.set(u);
@@ -74,6 +76,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       .finally(() => clearTimeout(slow));
   }, [router]);
 
+  const nav = user?.role === "owner" ? [...NAV, ADMIN] : NAV;
   const wide = pathname.startsWith("/overview"); // the trading terminal uses the full screen width
 
   const signOut = () => {
@@ -97,7 +100,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <aside className="hidden w-60 shrink-0 flex-col border-r border-line bg-panel/60 p-4 lg:flex">
         <Logo />
         <nav className="mt-8 flex flex-col gap-1">
-          {NAV.map((n) => {
+          {nav.map((n) => {
             const active = pathname.startsWith(n.href);
             return (
               <Link key={n.href} href={n.href}
@@ -126,7 +129,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       <main className={`pb-nav mx-auto w-full flex-1 p-4 sm:p-6 ${wide ? "max-w-[1680px]" : "max-w-6xl"}`}>{children}</main>
 
       <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-line bg-panel/95 backdrop-blur lg:hidden">
-        {NAV.map((n) => {
+        {nav.map((n) => {
           const active = pathname.startsWith(n.href);
           return (
             <Link key={n.href} href={n.href} className={`flex min-w-[4.25rem] flex-1 flex-col items-center gap-1 py-2.5 text-[10px] ${active ? "text-accent-2" : "text-muted"}`}>

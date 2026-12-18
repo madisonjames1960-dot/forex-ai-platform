@@ -5,5 +5,10 @@
       "maxDuration": 300,
       "excludeFiles": "{tests/**,**/test_*.py,.pytest_cache/**}"
     }
+  },
+  "git": {
+    "deploymentEnabled": {
+      "multi-user": false
+    }
   }
 }

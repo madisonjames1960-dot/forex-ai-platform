@@ -217,3 +217,22 @@ fallback, dashboard (overview, markets, chart, settings). See git history / code
    gap -> emergency stop ON (not just new trades off) + alert (email via Resend).
 4. Live-specific dashboard banner, separate live analytics, and a kill switch that also closes all positions.
 5. Never reachable from chat or AI.
+
+## Multi-user + own broker accounts (Dec 18 2026, branch `multi-user`, NOT merged to main yet)
+Owner asked: other people can sign up, and demo and real accounts work.
+- Stage 1 (b6e8493): every user-owned table has user_id (`app/core/tenant.py`: `Owned` mixin, queries filtered
+  to the bound user automatically, new rows stamped, unbound writes raise). Migration c9d1e2f3a4b5 gives all
+  existing rows to the owner. Cron runs each active user in its own session. Auto-migrate runs only when
+  VERCEL_ENV=production; backend branch previews are off (they would share the live Neon DB).
+- Stage 2 (4c8bf8c): /signup, /verify, /forgot, /reset pages; /api/auth/register (5/IP/hour, 50/hour total,
+  max_users), email via Resend when RESEND_API_KEY is set, else the owner approves users on /admin.
+  Owner-only: Admin page, calendar refresh, market-data provider test.
+- Stage 3 (d407f40): /api/brokers. Users connect their own OANDA account (number + token, checked with OANDA,
+  token encrypted, `app/core/crypto.py`). Trading page picks the account. The owner may still use the server's
+  OANDA_* practice account.
+- Stage 4: real money (oanda_live), built but OFF. New real trades need ALL of: LIVE_TRADING_ENABLED=true on the
+  server, the user's own unlock (password + typed REAL MONEY, 5 wrong tries per 15 min), a live account picked
+  with no open positions, risk per trade <= 0.25% and daily loss <= 1%. Checked in set_broker, new-trades,
+  every cycle and again inside OandaBroker.open. Broker error or reconciliation mismatch on real money ->
+  emergency stop ON + alert. Open real trades are always managed and closable even after it is switched off.
+  The AI/chat cannot turn any of this on. Do not set LIVE_TRADING_ENABLED without the owner's yes.
