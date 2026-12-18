@@ -1,8 +1,13 @@
-"""Users' own broker accounts: OANDA demo (practice) and, when the server allows it, live. Tokens are encrypted."""
+"""Users' own broker accounts: OANDA, cTrader and MetaTrader 4/5 (through MetaApi), demo (practice) and, when
+the server allows it, real money (live). Tokens are encrypted."""
+import json
 import re
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+import jwt
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core import crypto
@@ -10,10 +15,43 @@ from app.core.config import get_settings
 from app.core.platform import is_owner
 from app.core.tenant import current_user_id
 from app.db.models import BrokerAccount
-from app.execution.oanda_broker import BrokerError, OandaBroker
+from app.execution.oanda_broker import BrokerError, BrokerRejected, OandaBroker, RealBroker
 from app.trading import state as st
 
 OANDA_ACCOUNT_RE = re.compile(r"^\d{3}-\d{3}-\d{4,12}-\d{3}$")  # e.g. 101-004-1234567-001
+
+KINDS = ("oanda", "ctrader", "metaapi")
+TITLES = {"oanda": "OANDA", "ctrader": "cTrader", "metaapi": "MetaTrader"}
+BROKER_NAMES = {"paper"} | {f"{k}_{e}" for k in KINDS for e in ("practice", "live")}
+
+
+def broker_name(kind: str, environment: str) -> str:
+    return f"{kind}_{environment}"
+
+
+def kind_of(name: str) -> str | None:
+    return name.rsplit("_", 1)[0] if name in BROKER_NAMES and name != "paper" else None
+
+
+def is_real(name: str) -> bool:
+    return name in BROKER_NAMES and name != "paper"
+
+
+def is_live(name: str) -> bool:
+    return is_real(name) and name.endswith("_live")
+
+
+def label_for(name: str) -> str:
+    if not is_real(name):
+        return "Paper trading: all fills are SIMULATED at live prices. No real money is involved."
+    title = TITLES[kind_of(name)]
+    return (f"{title} REAL-MONEY account: orders use real money." if is_live(name)
+            else f"{title} DEMO account: real demo orders at the broker, no real money.")
+
+
+def kinds_available() -> dict:
+    s = get_settings()
+    return {"oanda": True, "metaapi": bool(s.metaapi_token), "ctrader": bool(s.ctrader_client_id and s.ctrader_client_secret)}
 
 
 class BrokerSetupError(Exception):
@@ -24,16 +62,17 @@ class BrokerSetupError(Exception):
         self.status = status
 
 
-def check_oanda(b: OandaBroker) -> dict:
-    """Reads the account at OANDA. Raises BrokerSetupError with a plain message if it can't be used."""
+def check_account(b: RealBroker) -> dict:
+    """Reads the account at the broker. Raises BrokerSetupError with a plain message if it can't be used."""
     try:
         summ = b.summary()
         trades = b.open_trades()
     except BrokerError as e:
-        raise BrokerSetupError(f"OANDA didn't accept this: {e}", 502)
+        raise BrokerSetupError(f"{b.title} didn't accept this: {e}", 502)
     if summ.currency != "USD":
-        raise BrokerSetupError(f"This account is in {summ.currency}. The platform needs a USD account for now. "
-                               "You can open a USD sub-account in OANDA's Hub.", 409)
+        hint = " You can open a USD sub-account in OANDA's Hub." if b.title == "OANDA" else " Open a USD account at your broker."
+        raise BrokerSetupError(f"This account is in {summ.currency or 'an unknown currency'}. "
+                               f"The platform needs a USD account for now.{hint}", 409)
     foreign = [t for t in trades if not (t.get("clientExtensions") or {}).get("id", "").startswith("fxai-")]
     return {"currency": summ.currency, "balance": summ.balance, "foreign_trades": len(foreign)}
 
@@ -52,7 +91,7 @@ def connect_oanda(db: Session, environment: str, account_id: str, token: str, la
         b = OandaBroker(db, token, account_id, environment, allow_live=environment == "live")
     except BrokerError as e:
         raise BrokerSetupError(str(e))
-    info = check_oanda(b)
+    info = check_account(b)
     row = db.scalar(select(BrokerAccount).where(BrokerAccount.kind == "oanda", BrokerAccount.environment == environment,
                                                 BrokerAccount.account_id == account_id))
     if row is None:
@@ -65,12 +104,202 @@ def connect_oanda(db: Session, environment: str, account_id: str, token: str, la
     return row, info
 
 
-def broker_for_account(db: Session, row: BrokerAccount) -> OandaBroker:
+check_oanda = check_account  # older name
+
+
+def broker_for_account(db: Session, row: BrokerAccount) -> RealBroker:
     try:
         token = crypto.decrypt(row.token_encrypted)
     except crypto.SecretError as e:
         raise BrokerError(str(e))
-    return OandaBroker(db, token, row.account_id, row.environment, allow_live=row.environment == "live")
+    live = row.environment == "live"
+    if row.kind == "metaapi":
+        from app.execution.metaapi_broker import MetaApiBroker
+        x = row.extra or {}
+        return MetaApiBroker(db, get_settings().metaapi_token, row.account_id, x.get("region", ""), row.environment,
+                             suffix=x.get("suffix", ""), allow_live=live)
+    if row.kind == "ctrader":
+        from app.execution.ctrader_broker import CTraderBroker
+        s = get_settings()
+        return CTraderBroker(db, json.loads(token), row.account_id, row.environment, s.ctrader_client_id,
+                             s.ctrader_client_secret, save_tokens=lambda old, new: _save_ctrader_tokens(db, old, new),
+                             allow_live=live)
+    return OandaBroker(db, token, row.account_id, row.environment, allow_live=live)
+
+
+# ---------------- MetaTrader 4/5 (MetaApi) ----------------
+
+SERVER_RE = re.compile(r"^[A-Za-z0-9 ._()-]{2,80}$")
+
+
+def connect_metaapi(db: Session, environment: str, login: str, password: str, server: str, platform: str,
+                    label: str, provisioning=None, broker_factory=None) -> tuple[BrokerAccount, dict]:
+    """Adds the user's MT4/MT5 account to the owner's MetaApi. The MT password goes to MetaApi only and is
+    never stored here."""
+    from app.execution.metaapi_broker import MetaApiBroker, MetaApiProvisioning
+    cfg = get_settings()
+    if not cfg.metaapi_token:
+        raise BrokerSetupError("MetaTrader accounts aren't set up on this platform yet.", 403)
+    if environment == "live" and not cfg.live_trading_enabled:
+        raise BrokerSetupError("Real-money accounts aren't switched on yet. Connect a demo account.", 403)
+    if environment not in ("practice", "live") or platform not in ("mt4", "mt5"):
+        raise BrokerSetupError("Choose demo or real money, and MT4 or MT5.")
+    login, server = login.strip(), server.strip()
+    if not re.match(r"^\d{3,20}$", login):
+        raise BrokerSetupError("The MetaTrader login is the account number (digits only).")
+    if not SERVER_RE.match(server):
+        raise BrokerSetupError("Type the server name exactly as MetaTrader shows it (like ICMarketsSC-Demo).")
+    if not (1 <= len(password) <= 100):
+        raise BrokerSetupError("Type the account's password.")
+    total = db.scalar(select(func.count(BrokerAccount.id)).where(BrokerAccount.kind == "metaapi")
+                      .execution_options(all_users=True)) or 0
+    if total >= cfg.metaapi_max_accounts:
+        raise BrokerSetupError("The platform has no free MetaTrader places left (each one costs the owner at MetaApi). "
+                               "Ask the owner.", 409)
+    prov = provisioning or MetaApiProvisioning(cfg.metaapi_token)
+    try:
+        acct = prov.create(login=login, password=password, server=server, platform=platform,
+                           name=f"fxai user {current_user_id(db)} {login}")
+    except BrokerRejected as e:
+        raise BrokerSetupError(str(e), 400)
+    except BrokerError as e:
+        raise BrokerSetupError(str(e), 502)
+    meta_id = str(acct.get("id") or "")
+    if not re.match(r"^[A-Za-z0-9-]{8,60}$", meta_id):
+        raise BrokerSetupError("MetaApi gave an unexpected answer. Try again.", 502)
+    region = acct.get("region") or "new-york"
+    row = db.scalar(select(BrokerAccount).where(BrokerAccount.kind == "metaapi", BrokerAccount.account_id == meta_id))
+    if row is None:
+        row = BrokerAccount(kind="metaapi", environment=environment, account_id=meta_id)
+        db.add(row)
+    row.environment = environment
+    row.token_encrypted, row.token_hint = crypto.encrypt(""), ""
+    row.extra = {"region": region, "login": login, "server": server, "platform": platform, "suffix": ""}
+    row.label = (label or "").strip()[:80] or f"{platform.upper()} {login}"
+    row.checked_at, row.check_error = None, "Connecting to your broker. This can take a minute or two. Press Check after that."
+    db.commit()
+    # MetaApi needs a little while to connect to the broker. Try once now; if not ready, the user presses Check.
+    info = {"currency": None, "balance": None, "foreign_trades": 0, "connecting": True}
+    try:
+        b = (broker_factory or broker_for_account)(db, row)
+        info = finish_metaapi_check(row, b) | {"connecting": False}
+    except (BrokerError, BrokerSetupError):
+        pass
+    db.commit()
+    return row, info
+
+
+def finish_metaapi_check(row: BrokerAccount, b) -> dict:
+    """Reads the account; on the first success finds the broker's symbol ending (like EURUSD.r)."""
+    info = check_account(b)
+    x = dict(row.extra or {})
+    if "suffix_checked" not in x:
+        x["suffix"], x["suffix_checked"] = _find_suffix(b), True
+        b.suffix = x["suffix"]
+        row.extra = x
+    row.currency, row.checked_at, row.check_error = info["currency"], datetime.now(timezone.utc), None
+    return info
+
+
+def _find_suffix(b) -> str:
+    try:
+        names = b._get("/symbols")
+    except BrokerError:
+        return ""
+    names = [n if isinstance(n, str) else n.get("symbol", "") for n in names or []]
+    if "EURUSD" in names:
+        return ""
+    cands = sorted((n[6:] for n in names if n.startswith("EURUSD") and len(n) <= 12), key=len)
+    return cands[0] if cands else ""
+
+
+def remove_metaapi(row: BrokerAccount, provisioning=None) -> None:
+    from app.execution.metaapi_broker import MetaApiProvisioning
+    (provisioning or MetaApiProvisioning(get_settings().metaapi_token)).remove(row.account_id)
+
+
+# ---------------- cTrader (Spotware Open API) ----------------
+
+def ctrader_redirect_uri() -> str:
+    s = get_settings()
+    if s.ctrader_redirect_uri:
+        return s.ctrader_redirect_uri.strip()
+    from app.core.email import app_url
+    return f"{app_url()}/settings"
+
+
+def ctrader_start(user_id: int) -> str:
+    """The cTrader page where the user signs in and picks which accounts this app may trade."""
+    s = get_settings()
+    if not kinds_available()["ctrader"]:
+        raise BrokerSetupError("cTrader isn't set up on this platform yet.", 403)
+    state = jwt.encode({"sub": str(user_id), "typ": "ctrader", "n": secrets.token_hex(8),
+                        "exp": datetime.now(timezone.utc) + timedelta(minutes=15)}, s.jwt_secret, algorithm="HS256")
+    from urllib.parse import urlencode
+    from app.execution.ctrader_broker import AUTH_URL
+    return AUTH_URL + "?" + urlencode({"client_id": s.ctrader_client_id, "redirect_uri": ctrader_redirect_uri(),
+                                       "scope": "trading", "product": "web", "state": state})
+
+
+def ctrader_finish(db: Session, user_id: int, code: str, state: str, http_transport=None,
+                   transport_factory=None) -> tuple[list[BrokerAccount], list[str]]:
+    """After the user approved at cTrader: swap the code for tokens and save each account they allowed."""
+    from app.execution.ctrader_broker import exchange_code, list_accounts
+    s = get_settings()
+    if not kinds_available()["ctrader"]:
+        raise BrokerSetupError("cTrader isn't set up on this platform yet.", 403)
+    try:
+        data = jwt.decode(state, s.jwt_secret, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise BrokerSetupError("This cTrader link has expired. Press Connect cTrader again.", 400)
+    if data.get("typ") != "ctrader" or data.get("sub") != str(user_id):
+        raise BrokerSetupError("This cTrader link was started by another account. Press Connect cTrader again.", 400)
+    if not re.match(r"^[A-Za-z0-9._~-]{4,400}$", code or ""):
+        raise BrokerSetupError("cTrader sent back no code. Press Connect cTrader again.", 400)
+    try:
+        tokens = exchange_code(code, ctrader_redirect_uri(), s.ctrader_client_id, s.ctrader_client_secret, http_transport)
+        accounts = list_accounts(tokens["access"], s.ctrader_client_id, s.ctrader_client_secret, transport_factory)
+    except BrokerError as e:
+        raise BrokerSetupError(str(e), 502)
+    tokens["grant"] = secrets.token_hex(8)
+    saved, skipped = [], []
+    for a in accounts:
+        live = bool(a.get("isLive"))
+        aid = str(a.get("ctidTraderAccountId") or "")
+        login = str(a.get("traderLogin") or aid)
+        if not aid.isdigit():
+            continue
+        if live and not s.live_trading_enabled:
+            skipped.append(f"{login} (real money is switched off on this platform)")
+            continue
+        env = "live" if live else "practice"
+        row = db.scalar(select(BrokerAccount).where(BrokerAccount.kind == "ctrader", BrokerAccount.environment == env,
+                                                    BrokerAccount.account_id == aid))
+        if row is None:
+            row = BrokerAccount(kind="ctrader", environment=env, account_id=aid)
+            db.add(row)
+        row.token_encrypted, row.token_hint = crypto.encrypt(json.dumps(tokens)), ""
+        row.extra = {"login": login, "broker": str(a.get("brokerTitleShort") or "")[:40]}
+        row.label = row.label or f"cTrader {'real' if live else 'demo'} {login}"
+        row.checked_at, row.check_error = None, None
+        saved.append(row)
+    if not saved and not skipped:
+        raise BrokerSetupError("cTrader didn't give access to any account. Tick at least one account on cTrader's page.", 400)
+    db.commit()
+    return saved, skipped
+
+
+def _save_ctrader_tokens(db: Session, old: dict, new: dict) -> None:
+    """cTrader replaces the refresh token on every refresh. Save the new pair on every account of this grant
+    at once, or the other accounts would hold a dead token."""
+    for row in db.scalars(select(BrokerAccount).where(BrokerAccount.kind == "ctrader")).all():
+        try:
+            t = json.loads(crypto.decrypt(row.token_encrypted))
+        except (crypto.SecretError, ValueError):
+            continue
+        if t.get("grant") == old.get("grant") or t.get("refresh") == old.get("refresh"):
+            row.token_encrypted = crypto.encrypt(json.dumps(new))
+    db.commit()
 
 
 # Real money starts small: these caps must hold before any new real-money trade opens.
@@ -103,20 +332,29 @@ def active_account(db: Session) -> BrokerAccount | None:
     return db.scalar(select(BrokerAccount).where(BrokerAccount.id == aid))
 
 
-def current_oanda(db: Session) -> OandaBroker:
-    """The OANDA account the signed-in user trades on: their own connected account, or, for the
-    platform owner only, the account set on the server (OANDA_API_TOKEN / OANDA_ACCOUNT_ID)."""
+def current_broker(db: Session) -> RealBroker:
+    """The broker account the signed-in user trades on: their own connected account, or, for the
+    platform owner only, the OANDA account set on the server (OANDA_API_TOKEN / OANDA_ACCOUNT_ID)."""
     row = active_account(db)
     if row is not None:
         return broker_for_account(db, row)
-    if is_owner(db, current_user_id(db)):
+    if st.system_state(db).broker == "oanda_practice" and is_owner(db, current_user_id(db)):
         s = get_settings()
         return OandaBroker(db, s.oanda_api_token, s.oanda_account_id, s.oanda_environment)
-    raise BrokerError("No OANDA account is connected. Connect yours in Settings.")
+    raise BrokerError("No broker account is connected. Connect yours in Settings.")
+
+
+current_oanda = current_broker  # older name
 
 
 def as_dict(row: BrokerAccount, active_id: int | None) -> dict:
-    return {"id": row.id, "kind": row.kind, "environment": row.environment, "label": row.label,
-            "account_id": row.account_id, "token_hint": f"••••{row.token_hint}", "currency": row.currency,
+    x = row.extra or {}
+    shown = x.get("login") or row.account_id
+    detail = (f"{x.get('platform', '').upper()} · {x.get('server', '')}" if row.kind == "metaapi"
+              else x.get("broker", "") if row.kind == "ctrader" else f"token ••••{row.token_hint}")
+    return {"id": row.id, "kind": row.kind, "title": TITLES.get(row.kind, row.kind), "environment": row.environment,
+            "label": row.label, "account_id": shown, "detail": detail,
+            "broker": broker_name(row.kind, row.environment),
+            "token_hint": f"••••{row.token_hint}" if row.token_hint else "", "currency": row.currency,
             "checked_at": row.checked_at.isoformat() if row.checked_at else None, "check_error": row.check_error,
             "active": row.id == active_id}

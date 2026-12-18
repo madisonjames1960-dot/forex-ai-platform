@@ -17,7 +17,7 @@ from app.calendar import service as calendar
 from app.core.config import get_settings
 from app.db.models import Decision, EquitySnapshot, Position, StrategyDeployment
 from app.execution.broker import PaperBroker
-from app.execution.oanda_broker import BrokerError, BrokerRejected, BrokerUncertain, OandaBroker
+from app.execution.oanda_broker import BrokerError, BrokerRejected, BrokerUncertain, RealBroker
 from app.market_data import service as market
 from app.market_data.base import ProviderError
 from app.market_data.instruments import pip_size
@@ -38,11 +38,11 @@ def _quotes() -> tuple[dict, str | None]:
 
 
 def make_broker(db: Session):
-    """The broker chosen in system_state: simulated, or the user's OANDA account (demo or real money)."""
+    """The broker chosen in system_state: simulated, or the user's broker account (demo or real money)."""
+    from app.brokers.service import current_broker, is_real
     s = get_settings()
-    if st.system_state(db).broker in ("oanda_practice", "oanda_live"):
-        from app.brokers.service import current_oanda
-        return current_oanda(db)
+    if is_real(st.system_state(db).broker):
+        return current_broker(db)
     return PaperBroker(db, s.paper_slippage_pips)
 
 
@@ -58,14 +58,14 @@ def _live_stop(db: Session, why: str) -> None:
     try:
         from app.notify.service import send
         send(db, "risk_alerts", f"live-stop:{datetime.now(timezone.utc):%Y%m%d%H%M}", "Emergency stop ON (real money)",
-             f"{why}. No new trades will open. Check your OANDA account.")
+             f"{why}. No new trades will open. Check your broker account.")
     except Exception:
         db.rollback()
 
 
 def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str, list[str]]:
-    """For OANDA: read the account and reconcile. Any failure -> broker not OK -> no new trades."""
-    if not isinstance(broker, OandaBroker):
+    """For a real broker: read the account and reconcile. Any failure -> broker not OK -> no new trades."""
+    if not isinstance(broker, RealBroker):
         return None, True, "", []
     from app.execution.reconcile import reconcile
     sysrow = st.system_state(db)
@@ -78,15 +78,15 @@ def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str,
         sysrow.broker_error = str(e)
         db.commit()
         if broker.live:
-            _live_stop(db, f"OANDA problem: {e}")
-        return None, False, f"OANDA problem: {e}", [f"Broker: {e}"]
+            _live_stop(db, f"{broker.title} problem: {e}")
+        return None, False, f"{broker.title} problem: {e}", [f"Broker: {e}"]
     sysrow.broker_ok_at, sysrow.broker_error = now, None
     db.commit()
     notes = [f"Reconciliation: {i}" for i in rec["issues"]]
     if rec["adopted"]:
-        notes.append(f"Reconciliation adopted {rec['adopted']} trade(s) confirmed at OANDA.")
+        notes.append(f"Reconciliation adopted {rec['adopted']} trade(s) confirmed at {broker.title}.")
     if rec["closed"]:
-        notes.append(f"{rec['closed']} trade(s) closed at OANDA were recorded.")
+        notes.append(f"{rec['closed']} trade(s) closed at {broker.title} were recorded.")
     if broker.live:
         from app.brokers.service import live_problem
         if rec["issues"]:
@@ -94,14 +94,14 @@ def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str,
         problem = live_problem(db)
         if problem:  # open real trades are still managed; only new ones are blocked
             return summary, False, problem, notes + [f"No new real-money trades: {problem}"]
-        return summary, True, "OANDA real-money account connected and reconciled.", notes
-    return summary, True, "OANDA practice connected and reconciled.", notes
+        return summary, True, f"{broker.title} real-money account connected and reconciled.", notes
+    return summary, True, f"{broker.title} demo connected and reconciled.", notes
 
 
 def manage_broker_positions(db: Session, broker, now: datetime) -> list[str]:
-    """OANDA holds stops and targets itself; here we only apply time exits."""
+    """The broker holds stops and targets itself; here we only apply time exits."""
     notes = []
-    if not isinstance(broker, OandaBroker):
+    if not isinstance(broker, RealBroker):
         return notes
     for pos in db.scalars(select(Position).where(Position.status == "open", Position.broker == broker.name)).all():
         if pos.max_hours and now - pos.opened_at >= timedelta(hours=pos.max_hours):
@@ -264,7 +264,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                 _record(db, dep, bar_time, sig, outcome, f"Risk engine approved; {label}. {why}".strip(), proposal,
                         result.checks, None, ai_dec, ai_rec)
                 continue
-        if isinstance(broker, OandaBroker):  # short id, letters/digits/dash only, stable per bar
+        if isinstance(broker, RealBroker):  # short id, letters/digits/dash only, stable per bar
             coid = f"fxai-{dep.id}-{int(bar_time.timestamp())}"
         else:
             coid = f"paper:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
@@ -286,7 +286,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
             _record(db, dep, bar_time, sig, "broker_rejected", f"Risk engine approved; broker error: {e}{note}", proposal,
                     result.checks, None, ai_dec, ai_rec)
             continue
-        fill_note = " Filled (simulated)." if pos.simulated else f" Filled at OANDA practice: trade {pos.broker_trade_id} at {float(pos.entry_price)}."
+        fill_note = " Filled (simulated)." if pos.simulated else f" Filled at {broker.title}{' (REAL MONEY)' if broker.live else ' demo'}: trade {pos.broker_trade_id} at {float(pos.entry_price)}."
         _record(db, dep, bar_time, sig, "approved", result.summary() + fill_note + note, proposal,
                 result.checks, pos.id, ai_dec, ai_rec)
     return notes
@@ -322,7 +322,11 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         notes += bnotes
         notes += manage_broker_positions(db, broker, now)
     if broker is not None:
-        notes += process_deployments(db, broker, quotes, now, summary, ok, bnote)
+        try:
+            notes += process_deployments(db, broker, quotes, now, summary, ok, bnote)
+        finally:
+            if hasattr(broker, "close_session"):
+                broker.close_session()
     info = snapshot(db, quotes, now, summary=summary)
     sysrow = st.system_state(db)
     sysrow.runner_heartbeat_at = now

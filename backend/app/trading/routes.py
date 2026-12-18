@@ -63,7 +63,8 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
     quotes, err = _quotes()
     sysrow = st.system_state(db)
     summary, broker_live_error = None, None
-    if sysrow.broker in ("oanda_practice", "oanda_live"):
+    from app.brokers.service import is_real, label_for
+    if is_real(sysrow.broker):
         from app.execution.oanda_broker import BrokerError
         from app.trading.cycle import make_broker
         try:
@@ -90,9 +91,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
                          "ai_review": d.ai_review,
                          "backtest_run_id": d.backtest_run_id,
                          "last_bar_time": d.last_bar_time.isoformat() if d.last_bar_time else None} for d in deps],
-        "label": ("OANDA REAL-MONEY account: orders use real money." if sysrow.broker == "oanda_live"
-                  else "OANDA PRACTICE account: real demo orders at OANDA, no real money." if sysrow.broker == "oanda_practice"
-                  else "Paper trading: all fills are SIMULATED at live prices. No real money is involved."),
+        "label": label_for(sysrow.broker),
     }
 
 
@@ -172,12 +171,16 @@ def _close_at_market(db: Session, positions: list[Position], user: User, reason:
     done = []
     s = get_settings()
     for p in positions:
-        if p.broker in ("oanda_practice", "oanda_live"):
+        from app.brokers.service import TITLES, is_real, kind_of
+        if is_real(p.broker):
             try:
-                from app.brokers.service import current_oanda
-                current_oanda(db).close(p, None, reason, now)
+                from app.brokers.service import current_broker
+                b = current_broker(db)
+                if b.name != p.broker:
+                    raise BrokerError("this trade is on a broker account that isn't selected now. Pick it on the Trading page.")
+                b.close(p, None, reason, now)
             except BrokerError as e:
-                raise HTTPException(502, f"OANDA could not close {p.instrument}: {e}")
+                raise HTTPException(502, f"{TITLES.get(kind_of(p.broker), 'The broker')} could not close {p.instrument}: {e}")
             audit(db, user.email, "trading.position_closed", position_id=p.id, reason=reason, broker=p.broker,
                   price=float(p.exit_price) if p.exit_price is not None else None)
             done.append(_pos(p))
@@ -341,7 +344,8 @@ def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depen
         raise HTTPException(409, "Release the emergency stop first.")
     if body.on and s.mode == "analysis_only":
         raise HTTPException(409, "Switch to paper trading mode first.")
-    if body.on and s.broker == "oanda_live":
+    from app.brokers.service import is_live
+    if body.on and is_live(s.broker):
         from app.brokers.service import live_problem
         problem = live_problem(db)
         if problem:
@@ -353,24 +357,26 @@ def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depen
 
 
 class BrokerIn(BaseModel):
-    broker: Literal["paper", "oanda_practice", "oanda_live"]
-    account: int | None = None  # one of your connected broker accounts; empty = the server's (owner only, practice)
+    broker: str = Field(max_length=20)  # paper | <oanda|ctrader|metaapi>_<practice|live>
+    account: int | None = None  # one of your connected broker accounts; empty = the server's OANDA (owner only, practice)
 
 
 @router.post("/api/system/broker")
 def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """Switch between simulated fills and one of your OANDA accounts. Only with no open positions.
+    """Switch between simulated fills and one of your broker accounts. Only with no open positions.
     A real-money account also needs the server switch on and real money unlocked by this user."""
     from app.brokers import service as brokers
     from app.db.models import BrokerAccount
     from app.execution.oanda_broker import BrokerError, OandaBroker
+    if body.broker not in brokers.BROKER_NAMES:
+        raise HTTPException(422, "Unknown broker.")
     s = st.system_state(db)
     account_id = body.account if body.broker != "paper" else None
     if s.broker == body.broker and (body.broker == "paper" or s.broker_account_id == account_id):
         return {"broker": s.broker, "account": s.broker_account_id}
     if db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
         raise HTTPException(409, "Close all open positions before switching broker.")
-    if body.broker == "oanda_live":
+    if brokers.is_live(body.broker):
         problem = brokers.live_problem(db)
         if problem:
             raise HTTPException(403, problem)
@@ -381,16 +387,20 @@ def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depen
             row = db.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id))
             if row is None:
                 raise HTTPException(404, "No such broker account.")
-            want = "live" if body.broker == "oanda_live" else "practice"
+            want = "live" if brokers.is_live(body.broker) else "practice"
             if row.environment != want:
                 raise HTTPException(409, "That account is a real-money account." if want == "practice" else "That account is a demo account.")
+            if row.kind != brokers.kind_of(body.broker):
+                raise HTTPException(409, "That account belongs to another broker.")
             try:
                 b = brokers.broker_for_account(db, row)
             except BrokerError as e:
                 raise HTTPException(409, str(e))
         else:
+            if body.broker != "oanda_practice":
+                raise HTTPException(422, "Choose which account to use.")
             if user.role != "owner":
-                raise HTTPException(409, "Connect your OANDA demo account first (Settings, Broker accounts).")
+                raise HTTPException(409, "Connect your broker demo account first (Settings, Broker accounts).")
             cfg = get_settings()
             if cfg.oanda_environment != "practice":
                 raise HTTPException(403, "OANDA_ENVIRONMENT is 'live'. The server's own account is used for practice only.")
@@ -399,11 +409,11 @@ def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depen
             except BrokerError as e:
                 raise HTTPException(502, f"Cannot use OANDA practice: {e}")
         try:
-            info = brokers.check_oanda(b)
+            info = brokers.check_account(b)
         except brokers.BrokerSetupError as e:
             raise HTTPException(e.status, str(e))
         if info["foreign_trades"]:
-            raise HTTPException(409, f"This account has {info['foreign_trades']} open trade(s) not made by this platform. Close them in OANDA first.")
+            raise HTTPException(409, f"This account has {info['foreign_trades']} open trade(s) not made by this platform. Close them at {b.title} first.")
     before = s.broker
     s.broker, s.broker_account_id, s.reconcile_issues, s.broker_error = body.broker, account_id, [], None
     s.new_trades_enabled = False  # switch new trades on again on purpose after checking the new broker
@@ -452,7 +462,8 @@ def live_lock(db: Session = Depends(get_db), user: User = Depends(get_current_us
     (and can be closed); with none open, the user goes back to simulated trading."""
     s = st.system_state(db)
     s.live_unlocked_at = None
-    if s.broker == "oanda_live":
+    from app.brokers.service import is_live
+    if is_live(s.broker):
         s.new_trades_enabled = False
         if not db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
             s.broker, s.broker_account_id = "paper", None
@@ -540,7 +551,8 @@ def risk_usage(db: Session = Depends(get_db), _: User = Depends(get_current_user
     now = datetime.now(timezone.utc)
     quotes, _err = _quotes()
     summary = None
-    if st.system_state(db).broker == "oanda_practice":
+    from app.brokers.service import is_real
+    if is_real(st.system_state(db).broker):
         from app.execution.oanda_broker import BrokerError
         from app.trading.cycle import make_broker
         try:

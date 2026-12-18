@@ -53,9 +53,47 @@ def price_str(instrument: str, price: float) -> str:
     return f"{price:.3f}" if instrument.endswith("JPY") else f"{price:.5f}"
 
 
-class OandaBroker(Broker):
+class RealBroker(Broker):
+    """A broker that holds real orders (demo or real money). Every adapter follows the same rules as OANDA's:
+    our client id on each order, look it up before sending and after any doubt, record only from the broker's
+    own fill, stop-loss and take-profit held at the broker. open_trades() returns OANDA-shaped dicts so one
+    reconciliation works for all."""
     simulated = False
+    live = False
+    name = "real"
+    title = "Broker"
+
+    def summary(self) -> "AccountSummary": ...
+
+    def open_trades(self) -> list[dict]: ...
+
+    def sync_closed(self, pos: Position) -> Position: ...
+
+    def _check_live(self) -> None:
+        if self.live:  # last check before real money moves: server switch on and the user unlocked it
+            from app.brokers.service import live_allowed
+            if not live_allowed(self.db):
+                raise BrokerRejected("Real-money trading is switched off.")
+
+    def _record_close(self, pos, price, pnl, reason, when, extra_cost):
+        pos.status, pos.closed_at, pos.exit_price, pos.exit_reason = "closed", when, price, reason
+        pos.pnl_usd = round(pnl, 2)
+        pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
+        pos.cost_usd = round(float(pos.cost_usd) + abs(extra_cost), 2)
+        self.db.commit()
+
+    @staticmethod
+    def close_reason(pos: Position, price: float) -> str:
+        stop, target = float(pos.stop), None if pos.target is None else float(pos.target)
+        tol = abs(price) * 0.0002
+        return ("stop (broker)" if abs(price - stop) <= tol or (price - stop) * pos.direction < 0
+                else "target (broker)" if target is not None and abs(price - target) <= tol
+                else "closed at broker")
+
+
+class OandaBroker(RealBroker):
     name = "oanda_practice"
+    title = "OANDA"
 
     def __init__(self, db: Session, token: str, account_id: str, environment: str = "practice",
                  transport: httpx.BaseTransport | None = None, timeout: float = 10.0, allow_live: bool = False):
@@ -131,10 +169,7 @@ class OandaBroker(Broker):
         return pos
 
     def open(self, *, client_order_id, instrument, direction, units, stop, target, quote, meta, now):
-        if self.live:  # last check before real money moves: server switch on and the user unlocked it
-            from app.brokers.service import live_allowed
-            if not live_allowed(self.db):
-                raise BrokerRejected("Real-money trading is switched off.")
+        self._check_live()
         if not ID_RE.match(client_order_id):
             raise BrokerRejected("Invalid client order id.")
         local = self.db.scalar(select(Position).where(Position.client_order_id == client_order_id))
@@ -222,18 +257,7 @@ class OandaBroker(Broker):
         if t is None or t.get("state") != "CLOSED":
             raise BrokerError(f"Trade {pos.broker_trade_id} is not open at OANDA but not reported closed either.")
         price = float(t.get("averageClosePrice") or 0)
-        stop, target = float(pos.stop), None if pos.target is None else float(pos.target)
-        tol = abs(price) * 0.0002
-        reason = ("stop (broker)" if abs(price - stop) <= tol or (price - stop) * pos.direction < 0
-                  else "target (broker)" if target is not None and abs(price - target) <= tol
-                  else "closed at broker")
+        reason = self.close_reason(pos, price)
         pnl = float(t.get("realizedPL", 0)) + float(t.get("financing", 0))
         self._record_close(pos, price, pnl, reason, parse_time(t["closeTime"]) if t.get("closeTime") else datetime.now(timezone.utc), 0.0)
         return pos
-
-    def _record_close(self, pos, price, pnl, reason, when, extra_cost):
-        pos.status, pos.closed_at, pos.exit_price, pos.exit_reason = "closed", when, price, reason
-        pos.pnl_usd = round(pnl, 2)
-        pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
-        pos.cost_usd = round(float(pos.cost_usd) + abs(extra_cost), 2)
-        self.db.commit()

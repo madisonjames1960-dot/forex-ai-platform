@@ -140,7 +140,7 @@ def test_fill_is_recorded_from_broker_not_from_request(client, auth, db, fake, o
     assert not p.simulated and p.broker == "oanda_practice" and p.broker_trade_id == "100"
     assert float(p.entry_price) == pytest.approx(1.10013)  # OANDA's fill price, worse than the 1.10010 quote
     assert p.client_order_id.startswith("fxai-") and float(p.cost_usd) == 1.25
-    assert decisions(db)[0].outcome == "approved" and "OANDA practice" in decisions(db)[0].reason
+    assert decisions(db)[0].outcome == "approved" and "OANDA demo" in decisions(db)[0].reason
     assert oanda.trades["100"]["sl"] == "1.09800" and oanda.trades["100"]["tp"] == "1.10400"  # stop/target held by OANDA
 
 
@@ -234,7 +234,7 @@ def test_manual_close_uses_broker_price(client, auth, db, fake, oanda):
     [p] = positions(db)
     assert p.status == "closed" and float(p.exit_price) == 1.1003 and oanda.trades["100"]["state"] == "CLOSED"
     ov = client.get("/api/trading/overview", headers=auth).json()
-    assert ov["broker"]["name"] == "oanda_practice" and "PRACTICE" in ov["label"] and ov["account"]["simulated"] is False
+    assert ov["broker"]["name"] == "oanda_practice" and "DEMO" in ov["label"] and ov["account"]["simulated"] is False
 
 
 def test_broker_switch_guards(client, auth, db, fake, oanda, monkeypatch):
