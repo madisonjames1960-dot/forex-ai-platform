@@ -1,5 +1,6 @@
 "use client";
 import dynamic from "next/dynamic";
+import { HealthCard } from "@/components/intel";
 import ResearchCard from "@/components/ResearchCard";
 import { Card, ErrorNote, Skeleton } from "@/components/ui";
 import { Analytics, api, GroupUsd } from "@/lib/api";
@@ -63,6 +64,7 @@ export default function AnalyticsPage() {
         <Table title="By session (entry time, UTC)" g={a.by_session} />
         <Table title="By exit reason" g={a.by_exit} />
       </div>
+      <HealthCard />
       <ResearchCard />
       <Card title="Why trades were rejected">
         {Object.keys(a.rejection_reasons).length === 0 ? <p className="text-sm text-muted">No rejected signals yet.</p> : (

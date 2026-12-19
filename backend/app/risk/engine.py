@@ -54,6 +54,8 @@ class AccountState:
     week_pnl: float
     week_start_equity: float
     open_positions: tuple = ()  # (instrument, direction, notional_usd)
+    # What the open trades could still lose from here if every one of them hit its stop (USD, >= 0).
+    open_risk_usd: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,15 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
             if notional_usd(inst, units, entry) > free:
                 units = max(0, int(free / price_usd))
             risk_usd = units * per_unit
+            # Loss room: today's (and this week's) result, plus what the open trades could still lose at their
+            # stops, plus this trade's risk, must stay inside the limits. So even if every stop is hit, the
+            # limit holds (only a price jump past a stop can break it).
+            day_room = day_limit + acct.day_pnl - acct.open_risk_usd
+            week_room = week_limit + acct.week_pnl - acct.open_risk_usd
+            add("Daily loss room", risk_usd <= day_room + 1e-9,
+                f"Room left today ${max(day_room, 0):.2f} after open trades' risk ${acct.open_risk_usd:.2f}; this trade risks ${risk_usd:.2f}.")
+            add("Weekly loss room", risk_usd <= week_room + 1e-9,
+                f"Room left this week ${max(week_room, 0):.2f}; this trade risks ${risk_usd:.2f}.")
             add("Size", units >= 1, f"{units} units, risking ${risk_usd:.2f} ({lim.risk_per_trade_pct}% limit ${budget:.2f}).")
             add("Margin", units >= 1 and notional_usd(inst, units, entry) <= free + 1e-6,
                 f"Notional ${notional_usd(inst, units, entry):,.0f}; free at {lim.max_leverage}:1 is ${max(free, 0):,.0f}.")

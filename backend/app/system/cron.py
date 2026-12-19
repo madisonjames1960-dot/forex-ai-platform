@@ -30,7 +30,11 @@ def _authorised(request: Request) -> bool:
         raise HTTPException(503, "Scheduler is disabled: set CRON_SECRET on the server.")
     auth = request.headers.get("authorization", "")
     given = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-cron-secret", "")
-    given = given or request.query_params.get("key", "")
+    if not given and request.query_params.get("key"):
+        # Older setups put the secret in the web address, where it can end up in logs. Still accepted so the
+        # scheduler keeps working, but logged so the owner can move it to the Authorization header.
+        log.warning("cron secret sent in the URL; move it to the Authorization: Bearer header")
+        given = request.query_params.get("key", "")
     return bool(given) and hmac.compare_digest(given.encode(), secret.encode())
 
 

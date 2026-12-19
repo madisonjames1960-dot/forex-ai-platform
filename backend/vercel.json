@@ -8,7 +8,8 @@
   },
   "git": {
     "deploymentEnabled": {
-      "multi-user": false
+      "multi-user": false,
+      "intelligence-upgrade": false
     }
   }
 }

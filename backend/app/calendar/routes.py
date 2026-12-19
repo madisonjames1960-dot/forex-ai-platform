@@ -8,6 +8,7 @@ from app.calendar import service
 from app.core.audit import audit
 from app.db.models import User
 from app.db.session import get_db
+from app.intel.explain import explain_event
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
 
@@ -19,7 +20,10 @@ def calendar(days: int = Query(7, ge=1, le=7), currency: str | None = None,
     refresh = service.refresh(db, now)  # only calls the provider when due and within budget
     ccys = [c.strip().upper() for c in currency.split(",")] if currency else None
     return {"configured": service.configured(), "refresh": refresh, "usage": service.usage(db, now),
-            "events": service.upcoming(db, now, days, ccys), "server_time": now.isoformat()}
+            "events": [e | {"explained": explain_event(e)} for e in service.upcoming(db, now, days, ccys)],
+            "server_time": now.isoformat(),
+            "limits": ["The free calendar gives the forecast and the previous number, but not the actual result.",
+                       "World events (wars, elections, trade disputes) aren't covered: no reliable free source is connected."]}
 
 
 @router.post("/refresh")

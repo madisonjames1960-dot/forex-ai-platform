@@ -113,7 +113,8 @@ def refresh(db: Session, now: datetime | None = None, force: bool = False) -> di
                                            EconomicEvent.time >= start, EconomicEvent.time < end))
     if events:
         rows = [dict(provider=prov, external_id=e.external_id, title=e.title, country=e.country, currency=e.currency,
-                     time=e.time, impact=e.impact, all_day=e.all_day) for e in events]
+                     time=e.time, impact=e.impact, all_day=e.all_day, forecast=e.forecast, previous=e.previous,
+                     actual=e.actual) for e in events]
         stmt = insert(EconomicEvent).values(rows).on_conflict_do_nothing(index_elements=["provider", "external_id"])
         db.execute(stmt)
     db.commit()
@@ -130,7 +131,7 @@ def upcoming(db: Session, now: datetime, days: int = 7, currencies: list[str] | 
     if currencies:
         q = q.where(EconomicEvent.currency.in_(currencies))
     return [{"title": e.title, "country": e.country, "currency": e.currency, "time": e.time.isoformat(),
-             "impact": e.impact, "all_day": e.all_day,
+             "impact": e.impact, "all_day": e.all_day, "forecast": e.forecast, "previous": e.previous, "actual": e.actual,
              "minutes_away": round((e.time - now).total_seconds() / 60)} for e in db.scalars(q).all()]
 
 

@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { DecisionExplain, HealthCard, TradeReview } from "@/components/intel";
+import { Fragment, useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
@@ -23,6 +24,7 @@ export default function TradingPage() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [openDecision, setOpenDecision] = useState<number | null>(null);
+  const [openReview, setOpenReview] = useState<number | null>(null);
   const d = ov.data;
   const bi = brokerInfo(d?.broker.name);
   const live = !!bi?.live;
@@ -32,12 +34,12 @@ export default function TradingPage() {
     return () => window.removeEventListener(CONTROLS_EVENT, refreshOverview);
   }, [refreshOverview]);
 
-  const act = async (fn: () => Promise<unknown>, ok: string) => {
+  const act = async (fn: () => Promise<unknown>, ok: string | ((r: unknown) => { ok: boolean; text: string })) => {
     setBusy(true);
     setMsg(null);
     try {
-      await fn();
-      setMsg({ ok: true, text: ok });
+      const r = await fn();
+      setMsg(typeof ok === "string" ? { ok: true, text: ok } : ok(r));
     } catch (e) {
       setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Request failed" });
     } finally {
@@ -61,8 +63,12 @@ export default function TradingPage() {
       act(() => post(`/api/trading/positions/${p.id}/close`, { confirm: true }), "Position closed.");
   };
   const closeAll = () => {
-    const t = window.prompt("This closes ALL open simulated positions at the current price. Type CLOSE ALL to confirm.");
-    if (t !== null) act(() => post("/api/trading/positions/close-all", { confirm_text: t }), "All positions closed.");
+    const t = window.prompt("This closes ALL open positions at the current price. Type CLOSE ALL to confirm.");
+    if (t !== null) act(() => post("/api/trading/positions/close-all", { confirm_text: t }), (r) => {
+      const res = r as { closed: unknown[]; failed: { instrument: string; error: string }[] };
+      if (!res.failed?.length) return { ok: true, text: `Closed ${res.closed.length} position(s).` };
+      return { ok: false, text: `Closed ${res.closed.length}. Still open: ${res.failed.map((f) => `${f.instrument.replace("_", "/")} (${f.error})`).join("; ")}` };
+    });
   };
 
   if (ov.error && !d) return <ErrorNote error={ov.error} />;
@@ -95,7 +101,7 @@ export default function TradingPage() {
         </div>
       )}
       {d.broker.real_broker && d.broker.error && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">{bi?.title ?? "Broker"} problem: {d.broker.error} New trades are blocked until the connection is healthy.</p>}
-      {d.controls.emergency_stop && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">Emergency stop is ON. No new trades will open.</p>}
+      {d.controls.emergency_stop && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">Emergency stop is ON. No new trades will open, and any trade still open is closed at the market price (retried every few minutes if it fails).</p>}
 
       <div className={`rounded-xl border p-3 text-sm ${d.runner.running ? "border-up/30 bg-up/10" : "border-warn/30 bg-warn/10"}`}>
         <p className={d.runner.running ? "text-up" : "text-warn"}>
@@ -233,7 +239,9 @@ export default function TradingPage() {
         </ul>
       </Card>
 
-      <Card title="Decision journal" right={<span className="text-xs text-muted">every signal, approved or rejected</span>}>
+      <HealthCard />
+
+      <Card title="Decision journal" right={<span className="text-xs text-muted">tap a signal for a plain explanation</span>}>
         {decisions.data?.items.length === 0 && <p className="text-sm text-muted">No decisions yet. They appear when an enabled strategy gives a signal.</p>}
         <ul className="divide-y divide-line/60">
           {decisions.data?.items.map((x) => (
@@ -247,6 +255,7 @@ export default function TradingPage() {
               </button>
               <p className="mt-1 text-xs text-muted">{x.reason}</p>
               {oddsText(decisionOdds(x)) && <p className="mt-0.5 text-xs text-accent-2">{oddsText(decisionOdds(x))}</p>}
+              {openDecision === x.id && <DecisionExplain id={x.id} />}
               {openDecision === x.id && x.ai_record && (
                 <div className="mt-2 rounded-lg border border-accent/30 bg-accent/5 p-2.5 text-xs">
                   <p className="font-medium text-accent-2">AI review{x.ai_record.confidence !== undefined ? ` · confidence ${Math.round(x.ai_record.confidence * 100)}%` : ""}</p>
@@ -260,7 +269,7 @@ export default function TradingPage() {
                 </div>
               )}
               {openDecision === x.id && (
-                <ul className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                <ul className="mt-2 grid gap-1 text-xs sm:grid-cols-2" aria-label="Safety checks">
                   {x.checks.map((c) => <li key={c.name} className={c.passed ? "text-up/90" : "text-down"}>{c.passed ? "✓" : "✕"} {c.name}: <span className="text-muted">{c.detail}</span></li>)}
                 </ul>
               )}
@@ -276,18 +285,22 @@ export default function TradingPage() {
             <table className="w-full min-w-[680px] text-sm">
               <thead><tr className="border-b border-line text-left text-xs text-muted">
                 <th className="px-4 py-1.5 font-medium sm:pl-0">Closed</th><th className="px-2 font-medium">Pair</th><th className="px-2 font-medium">Strategy</th>
-                <th className="px-2 font-medium">Exit</th><th className="px-2 text-right font-medium">MFE/MAE</th><th className="px-2 text-right font-medium">R</th><th className="px-4 text-right font-medium sm:pr-0">P/L</th></tr></thead>
+                <th className="px-2 font-medium">Exit</th><th className="px-2 text-right font-medium">MFE/MAE</th><th className="px-2 text-right font-medium">R</th><th className="px-2 text-right font-medium">P/L</th><th className="px-4 sm:pr-0"></th></tr></thead>
               <tbody>
                 {closed.data.items.map((p) => (
-                  <tr key={p.id} className="border-b border-line/60 last:border-0">
+                  <Fragment key={p.id}>
+                  <tr className="border-b border-line/60 last:border-0">
                     <td className="px-4 py-1.5 text-xs sm:pl-0">{p.closed_at && new Date(p.closed_at).toLocaleString()}</td>
                     <td className="px-2"><span className={p.direction === 1 ? "text-up" : "text-down"}>{p.direction === 1 ? "Buy" : "Sell"}</span> {p.instrument.replace("_", "/")}</td>
                     <td className="px-2 text-xs text-muted">{p.strategy}</td>
                     <td className="px-2 text-xs text-muted">{p.exit_reason}</td>
                     <td className="num px-2 text-right text-xs text-muted">{p.mfe_pips}/{p.mae_pips}p</td>
                     <td className={`num px-2 text-right ${tone(p.r)}`}>{p.r?.toFixed(2)}</td>
-                    <td className={`num px-4 text-right sm:pr-0 ${tone(p.pnl_usd)}`}>{usd(p.pnl_usd)}</td>
+                    <td className={`num px-2 text-right ${tone(p.pnl_usd)}`}>{usd(p.pnl_usd)}</td>
+                    <td className="px-4 text-right sm:pr-0"><button onClick={() => setOpenReview(openReview === p.id ? null : p.id)} aria-expanded={openReview === p.id} className="text-xs text-accent-2 underline">{openReview === p.id ? "Hide" : "What happened?"}</button></td>
                   </tr>
+                  {openReview === p.id && <tr><td colSpan={8} className="px-4 py-2 sm:px-0"><TradeReview id={p.id} /></td></tr>}
+                  </Fragment>
                 ))}
               </tbody>
             </table>

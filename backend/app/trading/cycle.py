@@ -58,7 +58,7 @@ def _live_stop(db: Session, why: str) -> None:
     try:
         from app.notify.service import send
         send(db, "risk_alerts", f"live-stop:{datetime.now(timezone.utc):%Y%m%d%H%M}", "Emergency stop ON (real money)",
-             f"{why}. No new trades will open. Check your broker account.")
+             f"{why}. No new trades will open, and open trades are being closed. Check your broker account.")
     except Exception:
         db.rollback()
 
@@ -205,6 +205,35 @@ def _ai_review(db, dep, sig, proposal, result, quotes, now, ev) -> tuple[str, di
     return decision_agent.review(db, ctx)
 
 
+def _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now) -> None:
+    """Plain explanation of the trade, written BEFORE the order is sent and saved with the decision.
+    Text only: it is never read by the risk engine or the broker, so it can't change or unlock anything."""
+    from app.intel.conditions import classify
+    from app.intel.explain import explain_trade
+    from app.intel.plain import source_of_broker
+    analysis = market_state = None
+    try:
+        from app.analysis.service import analyse_instrument
+        analysis = analyse_instrument(db, dep.instrument)
+        market_state = classify(dep.instrument, analysis)
+        proposal["market"] = {k: market_state.get(k) for k in ("primary", "labels", "headline")}
+    except Exception:  # noqa: BLE001 - an explanation problem must never block or change a trade
+        db.rollback()
+        log.exception("market condition for explanation failed")
+    try:
+        events = calendar.upcoming(db, now, days=2)
+        proposal["explain"] = explain_trade(
+            strategy=dep.strategy, strategy_name=getattr(strat, "name", dep.strategy), instrument=dep.instrument,
+            direction=sig.direction, price=result.entry, stop=sig.stop, target=sig.target, units=result.units,
+            risk_usd=result.risk_usd, equity=acct_state.equity, signal_reason=sig.reason,
+            source=source_of_broker(broker.name if isinstance(broker, RealBroker) else "paper"),
+            market=market_state, analysis=analysis, events=events, tested=proposal.get("tested"),
+            news_known=ev.get("known", False))
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("trade explanation failed")
+
+
 def process_deployments(db: Session, broker, quotes: dict, now: datetime, summary=None,
                         broker_ok: bool = True, broker_note: str = "") -> list[str]:
     notes = []
@@ -254,6 +283,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         if not result.approved:
             _record(db, dep, bar_time, sig, "rejected", result.summary(), proposal, result.checks)
             continue
+        _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         ai_dec, ai_rec = None, None
         if dep.ai_review in ("advisory", "veto"):
             ai_dec, ai_rec = _ai_review(db, dep, sig, proposal, result, quotes, now, ev)
@@ -267,7 +297,8 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         if isinstance(broker, RealBroker):  # short id, letters/digits/dash only, stable per bar
             coid = f"fxai-{dep.id}-{int(bar_time.timestamp())}"
         else:
-            coid = f"paper:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
+            from app.core.tenant import current_user_id  # per user: two users may trade the same strategy and pair
+            coid = f"paper:{current_user_id(db) or 0}:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
         note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
         meta = {"strategy": dep.strategy, "version": dep.version, "reason": sig.reason, "max_hours": sig.max_bars}
         try:
@@ -321,6 +352,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         summary, ok, bnote, bnotes = broker_check(db, broker, now)
         notes += bnotes
         notes += manage_broker_positions(db, broker, now)
+    from app.trading.safety import sweep  # emergency stop / loss-limit policy, before any new trade
+    notes += sweep(db, quotes, now, summary if broker is not None else None)
     if broker is not None:
         try:
             notes += process_deployments(db, broker, quotes, now, summary, ok, bnote)

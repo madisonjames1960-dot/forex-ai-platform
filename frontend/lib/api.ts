@@ -132,7 +132,10 @@ export type Conditions = { status: "suitable" | "caution" | "stand_aside"; check
 export type Candidate = { setup: string; direction: "buy" | "sell"; timeframe: string; evidence: string[]; against: string[];
   invalidation: number; invalidation_note: string; risk_pips: number; status: string };
 export type EventRisk = { known: boolean; blocking: CalEvent[]; next: CalEvent | null };
-export type CalEvent = { title: string; currency: string; country?: string; time: string; impact?: string; all_day?: boolean; minutes_away: number };
+export type EventExplained = { what: string; currency: string; currency_name: string; why_it_matters: string; expected: string;
+  actual: string; how_to_read: string; caution: string };
+export type CalEvent = { title: string; currency: string; country?: string; time: string; impact?: string; all_day?: boolean; minutes_away: number;
+  forecast?: string | null; previous?: string | null; actual?: string | null; explained?: EventExplained };
 export type PairAnalysis = { instrument: string; timeframes: Record<"D" | "H4" | "H1", TfAnalysis>; alignment: string;
   summary: string; conditions: Conditions; candidates: Candidate[]; events: EventRisk; disclaimer: string; generated_at: string };
 export type ScanRow = { instrument: string; alignment: string; summary: string; biases: Record<"D" | "H4" | "H1", string | null>;
@@ -140,7 +143,7 @@ export type ScanRow = { instrument: string; alignment: string; summary: string; 
 export type ScanResponse = { generated_at: string; pairs: ScanRow[]; disclaimer: string; calendar_connected: boolean };
 export type CalendarResponse = { configured: boolean; refresh: { refreshed: boolean; reason?: string; message?: string; events?: number; skipped?: number; truncated?: boolean };
   usage: { provider: string; calls_today: number; daily_limit: number; calls_this_month: number; monthly_limit: number; last_success_at: string | null; last_error: string | null };
-  events: CalEvent[]; server_time: string };
+  events: CalEvent[]; server_time: string; limits?: string[] };
 
 // ---- Phase 3: Strategy Lab ----
 export type StrategyInfo = { key: string; name: string; version: string; description: string; timeframe: string;

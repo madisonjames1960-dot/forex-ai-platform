@@ -75,6 +75,14 @@ class RealBroker(Broker):
             if not live_allowed(self.db):
                 raise BrokerRejected("Real-money trading is switched off.")
 
+    def _guard(self, instrument: str, units: int, risk_usd: float) -> None:
+        """Execution-layer safety check just before an order leaves (emergency stop, loss limits, loss room)."""
+        from app.risk.guard import OrderBlocked, check_order
+        try:
+            check_order(self.db, instrument, units, risk_usd)
+        except OrderBlocked as e:
+            raise BrokerRejected(f"Blocked before sending: {e}")
+
     def _record_close(self, pos, price, pnl, reason, when, extra_cost):
         pos.status, pos.closed_at, pos.exit_price, pos.exit_reason = "closed", when, price, reason
         pos.pnl_usd = round(pnl, 2)
@@ -181,6 +189,7 @@ class OandaBroker(RealBroker):
         existing = self.trade(f"@{client_order_id}")  # sent before a crash/timeout? adopt it, do not resend
         if existing:
             return self._position_from_trade(existing, client_order_id, meta, stop, target, risk_usd, quote)
+        self._guard(instrument, units, risk_usd)
 
         order = {"type": "MARKET", "instrument": instrument, "units": str(units * direction), "timeInForce": "FOK",
                  "positionFill": "OPEN_ONLY",

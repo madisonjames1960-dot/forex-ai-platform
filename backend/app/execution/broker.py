@@ -42,6 +42,12 @@ class PaperBroker(Broker):
         price = (quote["ask"] + slip) if direction == 1 else (quote["bid"] - slip)
         spread = quote["ask"] - quote["bid"]
         per_unit = usd(instrument, abs(price - stop), stop)
+        from app.risk.guard import OrderBlocked, check_order
+        try:  # execution-layer safety check (emergency stop, loss limits, loss room)
+            check_order(self.db, instrument, units, units * per_unit)
+        except OrderBlocked as e:
+            from app.execution.oanda_broker import BrokerRejected
+            raise BrokerRejected(f"Blocked before sending: {e}")
         pos = Position(client_order_id=client_order_id, simulated=True, strategy=meta["strategy"], version=meta["version"],
                        instrument=instrument, direction=direction, units=units, entry_price=price, stop=stop, target=target,
                        risk_usd=round(units * per_unit, 2), max_hours=meta.get("max_hours"), entry_spread=spread,

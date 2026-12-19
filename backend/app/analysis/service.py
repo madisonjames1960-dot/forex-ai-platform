@@ -72,6 +72,9 @@ def analyse_frame(df, instrument: str) -> dict:
         "rsi": _f(rsi(close).iloc[-1], 1),
         "macd_hist": _f(m["hist"].iloc[-1], 7), "macd_cross": cross,
         "atr": _f(atr_now), "atr_pips": round(atr_now / pip, 1),
+        # Size of the last candle and of the last 5 candles' move, in ATRs (1.0 = a normal candle's range).
+        "last_range_atr": _f((float(df["high"].iloc[-1]) - float(df["low"].iloc[-1])) / atr_now, 2) if atr_now > 0 else None,
+        "move_5_atr": _f((price - float(close.iloc[-6])) / atr_now, 2) if atr_now > 0 and len(close) > 6 else None,
         "volatility": volatility_state(a),
         "bb_width": _f(bollinger(close)["width"].iloc[-1], 5),
         "ema": {"ema20": _f(e20), "ema50": _f(e50), "ema200": _f(e200)},

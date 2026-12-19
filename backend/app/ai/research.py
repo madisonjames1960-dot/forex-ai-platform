@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai import llm
+from app.intel.style import MENTOR_STYLE
 from app.backtest.metrics import session_of
 from app.db.models import BacktestRun, Decision, Position, ResearchReport, StrategyDeployment
 from app.strategies import registry
@@ -82,9 +83,11 @@ def findings(db: Session) -> list[dict]:
     return out
 
 
-SUMMARY_SYSTEM = """You write a short weekly research note for a Forex paper-trading platform owner.
-Use ONLY the findings given. Do not add numbers, facts or predictions. Plain, simple English, under 150 words.
-End with: "Any change must be tested in the Strategy Lab first." """
+SUMMARY_SYSTEM = MENTOR_STYLE + """
+
+TASK: Write a short research note for the platform owner from the findings given.
+Use ONLY the findings given. Do not add numbers, facts or predictions. Under 150 words. Start with the single most
+important point. End with: "Any change must be tested in the Strategy Lab first." """
 
 
 def generate(db: Session, user_email: str) -> ResearchReport:

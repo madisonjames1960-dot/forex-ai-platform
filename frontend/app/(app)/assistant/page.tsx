@@ -7,18 +7,20 @@ import { api, ApiError, ChatMsg } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const QUICK = [
-  "What is happening in the Forex market today?",
+  "What is happening in the forex market today?",
+  "Why did my last trade lose?",
+  "Is my strategy actually working?",
   "Why is the system not trading?",
-  "What is my current exposure?",
-  "How much have I gained or lost today?",
-  "Which strategy is performing best?",
-  "Explain my last trade as a beginner.",
-  "What mistakes are appearing in my trading history?",
+  "What does leverage mean?",
+  "What is a pip?",
+  "Why can a strategy win 70% of trades and still lose money?",
+  "What does my risk setting mean in dollars?",
 ];
 const COMMANDS: [string, string, string?][] = [
   ["/status", "Status"], ["/account", "Account"], ["/positions", "Positions"],
   ["/pause", "Pause new trades", "Pause new trades? Open positions keep their stops and targets."],
-  ["/stop", "Emergency stop", "Switch on the emergency stop? No new trades will open until you release it."],
+  ["/briefing", "Today's briefing"],
+  ["/stop", "Emergency stop", "Switch on the emergency stop? Every open trade will be closed at the current price, and no new trades will open until you release it."],
 ];
 
 function Bubble({ m }: { m: ChatMsg }) {
@@ -49,6 +51,12 @@ export default function AssistantPage() {
   const end = useRef<HTMLDivElement>(null);
   const tempId = useRef(-1);  // temporary ids for messages not yet saved
   const shown = msgs ?? chat.data?.messages ?? null;
+
+  useEffect(() => {
+    // "Ask the tutor about this" links open this page with the question ready to send (?q=...).
+    const q = new URLSearchParams(window.location.search).get("q");
+    if (q) queueMicrotask(() => setText(q.slice(0, 4000)));
+  }, []);
 
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth" });
@@ -85,8 +93,8 @@ export default function AssistantPage() {
     <div className="flex h-[calc(100dvh-10rem)] flex-col lg:h-[calc(100dvh-3rem)]">
       <div className="mb-3 flex items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">Assistant</h1>
-          <p className="text-sm text-muted">Ask about the market, your trades and your results. Answers come from your platform&apos;s real data.</p>
+          <h1 className="text-2xl font-semibold">Tutor</h1>
+          <p className="text-sm text-muted">Ask anything about forex, the market today, your trades or your strategies. No question is too basic. Answers about your account come from the platform&apos;s real data.</p>
         </div>
         {shown && shown.length > 0 && <button onClick={clear} className="shrink-0 text-xs text-muted underline hover:text-ink">Clear chat</button>}
       </div>
@@ -131,11 +139,11 @@ export default function AssistantPage() {
       {err && <p className="mt-2 text-sm text-down">{err}</p>}
       <form onSubmit={(e) => { e.preventDefault(); send(text); }} className="mt-2 flex gap-2">
         <input value={text} onChange={(e) => setText(e.target.value)} disabled={busy} maxLength={4000}
-          placeholder={chat.data?.ai_configured ? "Ask anything, or type /help" : "Type a command, e.g. /status"}
+          placeholder={chat.data?.ai_configured ? "Ask anything, e.g. what is a pip? Or type /help" : "Type a command, e.g. /explain leverage"}
           className="flex-1 rounded-xl border border-line bg-panel px-4 py-3 text-sm outline-none focus:border-accent" aria-label="Message" />
         <button type="submit" disabled={busy || !text.trim()} className="rounded-xl bg-accent px-5 text-sm font-medium text-white hover:bg-accent-2 disabled:opacity-50">Send</button>
       </form>
-      <p className="mt-1.5 text-[11px] text-muted">The assistant can pause new trades or switch on the emergency stop when you ask. It cannot place or close trades, change risk limits, or turn trading on.</p>
+      <p className="mt-1.5 text-[11px] text-muted">The assistant can pause new trades or switch on the emergency stop when you ask. The emergency stop also closes open trades. It cannot place trades, change risk limits, or turn trading on.</p>
     </div>
   );
 }

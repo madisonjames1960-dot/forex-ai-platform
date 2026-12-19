@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { alignmentLabel, BiasBadge, CandidateCard, ChecksList, StatusBadge } from "@/components/analysis";
+import { BriefingCard, ConditionsCard } from "@/components/intel";
 import { Badge, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ScanResponse } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
@@ -16,8 +17,12 @@ export default function IntelligencePage() {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-semibold">Market Intelligence</h1>
-        <p className="text-sm text-muted">Each pair is checked on the daily, 4-hour and 1-hour charts. Updates every minute.</p>
+        <p className="text-sm text-muted">What the market is doing, in plain words, and the detailed checks behind it.</p>
       </div>
+
+      <BriefingCard />
+      <ConditionsCard />
+      <h2 className="pt-2 text-sm font-semibold uppercase tracking-wide text-muted">Detailed checks and setup ideas</h2>
 
       {d && <p className="rounded-xl border border-accent/30 bg-accent/10 p-3 text-sm text-ink/90">{d.disclaimer}</p>}
       {d && !d.calendar_connected && (
