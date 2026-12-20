@@ -117,20 +117,26 @@ def validate(df: pd.DataFrame, strategy: Strategy, instrument: str, costs: Costs
 
     # 4) cost stress
     step(0.9, "Stress-testing costs")
-    stressed = replace(costs, spread_multiplier=costs.spread_multiplier * 1.5, slippage_pips=costs.slippage_pips * 2)
+    # pessimistic overnight financing too: a 0.5-pip charge every night held (Wednesday x3), whatever the direction
+    stressed = replace(costs, spread_multiplier=costs.spread_multiplier * 1.5, slippage_pips=costs.slippage_pips * 2,
+                       swap_pips_per_night=max(costs.swap_pips_per_night, 0.5))
     _, stress_m = _run(prep, chosen, instrument, stressed, acct, split, n)
 
     verdict, reasons = decide(oos_m, wf_m, stability, stress_m)
+    overfit = overfitting(is_m, oos_m, wf_eff, stability)
+    rec = recommendation(verdict, oos_m, stability, stress_m, overfit)
     full_res, _ = _run(prep, chosen, instrument, costs, acct, 0, n)
     return {
         "verdict": verdict, "reasons": reasons, "chosen_params": chosen,
+        "overfitting": overfit, "recommendation": rec,
         "bars": n, "split_time": df.index[split].isoformat(),
         "in_sample": is_m, "out_of_sample": oos_m, "walk_forward": wf_m | {"efficiency": None if wf_eff is None else round(wf_eff, 2),
                                                                             "windows": wf_windows},
         "stability": {"oos_profitable_share": None if stability is None else round(stability, 2),
                       "is_profitable_share": round(is_positive, 2), "settings_tested": len(grid)},
         "cost_stress": {"expectancy_r": stress_m["expectancy_r"], "profit_factor": stress_m["profit_factor"],
-                        "spread_multiplier": stressed.spread_multiplier, "slippage_pips": stressed.slippage_pips},
+                        "spread_multiplier": stressed.spread_multiplier, "slippage_pips": stressed.slippage_pips,
+                        "swap_pips_per_night": stressed.swap_pips_per_night, "swap_usd": stress_m.get("swap_usd")},
         "equity_full": _downsample(full_res.equity),
         "equity_oos": _downsample(oos_res.equity),
         "oos_trades": trade_dicts(oos_res.trades[-300:]),
@@ -160,3 +166,44 @@ def decide(oos: dict, wf: dict, stability: float | None, stress: dict) -> tuple[
     if all(p for p, _ in checks):
         return "promising", r
     return "weak", r
+
+
+def overfitting(is_m: dict, oos_m: dict, wf_eff: float | None, stability: float | None) -> dict:
+    """0-100: how likely the result is curve-fitted to history (higher = worse). Three parts:
+    - drop from in-sample to unseen data (40),
+    - walk-forward efficiency: blind results vs training results (30),
+    - fragility: share of nearby settings that lose on unseen data (30)."""
+    parts = {}
+    ie, oe = is_m.get("expectancy_r"), oos_m.get("expectancy_r")
+    if ie is not None and ie > 0 and oe is not None:
+        parts["in_vs_out_drop"] = round(min(1.0, max(0.0, 1 - oe / ie)) * 40, 1)
+    else:
+        parts["in_vs_out_drop"] = 40.0
+    parts["walk_forward"] = 30.0 if wf_eff is None else round((1 - min(1.0, max(0.0, wf_eff))) * 30, 1)
+    parts["fragility"] = 30.0 if stability is None else round((1 - stability) * 30, 1)
+    score = round(sum(parts.values()), 1)
+    level = "low" if score < 35 else "medium" if score < 60 else "high"
+    return {"score": score, "level": level, "parts": parts,
+            "meaning": {"low": "Results held up on data the strategy never saw.",
+                        "medium": "Some of the result may be luck or fitted to the past; watch it closely.",
+                        "high": "Most of the result looks fitted to the past; do not trust it."}[level]}
+
+
+def recommendation(verdict: str, oos: dict, stability: float | None, stress: dict, overfit: dict) -> dict:
+    """approve / monitor / modify / reject, with the reason. 'Approve' only ever means paper (demo) trading."""
+    if verdict == "rejected" or overfit["level"] == "high":
+        why = "Fails on unseen data." if verdict == "rejected" else "Result looks fitted to the past (overfitting score high)."
+        return {"action": "reject", "text": why + " Do not trade it."}
+    if verdict == "insufficient_trades":
+        return {"action": "monitor", "text": "Too few trades to judge. Test on more history or more pairs before deciding."}
+    if verdict == "promising" and overfit["level"] == "low":
+        return {"action": "approve", "text": "Passed every check. Approved for paper (demo) trading only; "
+                                             "real money still needs a good demo record."}
+    if (stress.get("expectancy_r") or -1) <= 0:
+        return {"action": "modify", "text": "Only works with low costs. Trade less often, aim for bigger targets, "
+                                            "or avoid holding overnight, then test again."}
+    if stability is not None and stability < 0.6:
+        return {"action": "modify", "text": "Only a few settings work, so it is fragile. Simplify the rules or "
+                                            "widen the stop/target choices, then test again."}
+    return {"action": "monitor", "text": "Mostly good but not every check passed. Watch it in paper trading "
+                                         "before relying on it."}

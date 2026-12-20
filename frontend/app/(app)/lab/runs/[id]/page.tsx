@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { fmtR, num, VERDICT, VerdictBadge } from "@/components/lab";
 import { Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, decimals, Group, Metrics, RunDetail } from "@/lib/api";
+import { api, decimals, Group, Metrics, Overfitting, Recommendation, RunDetail } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const EquityChart = dynamic(() => import("@/components/lab").then((m) => m.EquityChart), { ssr: false });
@@ -17,6 +17,12 @@ const ROWS: [string, (m: Metrics) => string][] = [
   ["Return", (m) => num(m.net_return_pct, 1, "%")],
   ["Max drawdown", (m) => num(m.max_drawdown_pct, 1, "%")],
   ["Sharpe", (m) => num(m.sharpe)],
+  ["Sortino", (m) => num(m.sortino)],
+  ["Recovery factor", (m) => num(m.recovery_factor)],
+  ["Time in market", (m) => num(m.exposure_pct, 0, "%")],
+  ["Winning months", (m) => num(m.consistency?.positive_months_pct, 0, "%")],
+  ["Best month's share", (m) => num(m.consistency?.best_month_share_pct, 0, "%")],
+  ["Avg nights held", (m) => num(m.avg_nights_held, 1)],
   ["Avg win / loss", (m) => `${fmtR(m.avg_win_r)} / ${fmtR(m.avg_loss_r)}`],
   ["Worst losing streak", (m) => String(m.max_consecutive_losses ?? "–")],
   ["Costs paid", (m) => (m.total_costs_usd === undefined ? "–" : `$${m.total_costs_usd.toLocaleString()}`)],
@@ -39,6 +45,36 @@ function GroupTable({ title, g }: { title: string; g?: Group }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+const ACTION: Record<Recommendation["action"], { label: string; cls: string }> = {
+  approve: { label: "Approve for demo", cls: "border-up/40 bg-up/15 text-up" },
+  monitor: { label: "Monitor", cls: "border-warn/40 bg-warn/15 text-warn" },
+  modify: { label: "Modify and re-test", cls: "border-warn/40 bg-warn/15 text-warn" },
+  reject: { label: "Reject", cls: "border-down/40 bg-down/15 text-down" },
+};
+
+function Advice({ rec, of }: { rec?: Recommendation; of?: Overfitting }) {
+  if (!rec || !of) return null;
+  const a = ACTION[rec.action];
+  const tone = of.level === "low" ? "bg-up" : of.level === "medium" ? "bg-warn" : "bg-down";
+  return (
+    <Card title="Lab recommendation">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-lg border px-2.5 py-1 text-sm font-semibold ${a.cls}`}>{a.label}</span>
+        <p className="text-sm">{rec.text}</p>
+      </div>
+      <div className="mt-4">
+        <div className="flex items-baseline justify-between text-sm">
+          <span>Overfitting score <span className="text-xs text-muted">(0 = solid, 100 = fitted to the past)</span></span>
+          <span className="num font-semibold">{of.score} · {of.level}</span>
+        </div>
+        <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-line"><div className={`h-full ${tone}`} style={{ width: `${of.score}%` }} /></div>
+        <p className="mt-1.5 text-xs text-muted">{of.meaning} Made of: drop from tuning to unseen data {of.parts.in_vs_out_drop}/40,
+          walk-forward {of.parts.walk_forward}/30, fragile settings {of.parts.fragility}/30.</p>
+      </div>
+    </Card>
   );
 }
 
@@ -67,6 +103,8 @@ export default function RunPage() {
         <p className="mt-3 text-xs text-muted">{r.label}.</p>
       </div>
 
+      <Advice rec={s.recommendation} of={s.overfitting} />
+
       <Card title="Equity over the whole period (chosen settings)">
         <EquityChart points={s.equity_full} split={1} />
         <p className="mt-2 text-xs text-muted">Starts at $10,000 with {r.costs.risk_pct}% risk per trade. Settings were chosen using data before {new Date(s.split_time).toLocaleDateString()} only; everything after that date was unseen.</p>
@@ -90,7 +128,7 @@ export default function RunPage() {
             </tbody>
           </table>
         </div>
-        <p className="mt-2 text-xs text-muted">Higher costs = {s.cost_stress.spread_multiplier}× spread and {s.cost_stress.slippage_pips} pips slippage. {s.skipped_signals_oos} unseen-period signals were void because price had already passed the stop or target at the next open.</p>
+        <p className="mt-2 text-xs text-muted">Higher costs = {s.cost_stress.spread_multiplier}× spread and {s.cost_stress.slippage_pips} pips slippage{s.cost_stress.swap_pips_per_night ? `, plus ${s.cost_stress.swap_pips_per_night} pip overnight fee every night held (3 on Wednesdays)` : ""}. {s.skipped_signals_oos} unseen-period signals were void because price had already passed the stop or target at the next open.</p>
       </Card>
 
       <div className="grid gap-5 lg:grid-cols-2">

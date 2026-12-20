@@ -4,13 +4,14 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useState } from "react";
 import { alignmentLabel, BiasBadge, CandidateCard, ChecksList, StatusBadge } from "@/components/analysis";
+import TimeframeLadder from "@/components/TimeframeLadder";
 import { Badge, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, CandlesResponse, decimals, PairAnalysis } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const CandleChart = dynamic(() => import("@/components/CandleChart"), { ssr: false });
-const TFS = ["M5", "M15", "H1", "H4", "D"] as const;
-const REFRESH: Record<string, number> = { M5: 15000, M15: 30000, H1: 60000, H4: 120000, D: 300000 };
+const TFS = ["M1", "M5", "M15", "M30", "H1", "H4", "D", "W"] as const;
+const REFRESH: Record<string, number> = { M1: 10000, M5: 15000, M15: 30000, M30: 60000, H1: 60000, H4: 120000, D: 300000, W: 600000 };
 const TF_LABEL = { D: "Daily", H4: "4-hour", H1: "1-hour" } as const;
 
 export default function PairPage() {
@@ -104,6 +105,10 @@ export default function PairPage() {
           {a ? <ChecksList checks={a.conditions.checks} /> : !analysis.error && <Skeleton className="h-48" />}
         </Card>
       </div>
+
+      <Card title="All timeframes (weekly to 1-minute)">
+        <TimeframeLadder pair={pair} />
+      </Card>
 
       {a && (
         <Card title="Opportunity candidates">

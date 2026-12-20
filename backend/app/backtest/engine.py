@@ -30,6 +30,10 @@ class Costs:
     slippage_pips: float = 0.5
     commission_per_100k: float = 0.0  # USD per side per 100k units (OANDA standard pricing is spread-only)
     spread_multiplier: float = 1.0
+    # Overnight financing (swap), charged per rollover (≈17:00 New York; Wednesday counts 3 for the weekend).
+    # Real swap differs by broker, pair and direction and can even be paid to you; 0 = not modelled.
+    # The cost stress test uses a deliberately pessimistic charge to show how much overnight holding matters.
+    swap_pips_per_night: float = 0.0
 
 
 @dataclass
@@ -57,6 +61,8 @@ class Trade:
     cost_usd: float
     entry_hour_utc: int
     reason: str
+    nights: int = 0          # rollovers held through (Wednesday = 3)
+    swap_usd: float = 0.0    # financing charged (only when Costs.swap_pips_per_night > 0)
 
 
 @dataclass
@@ -92,6 +98,20 @@ def cross_rate(currency: str) -> float:
     return r
 
 
+def rollovers(t0, t1) -> int:
+    """Rollovers (21:00 UTC, close to 17:00 New York) between entry and exit. Wednesday's counts 3 (weekend)."""
+    if t1 <= t0:
+        return 0
+    n = 0
+    day = pd.Timestamp(t0).normalize()
+    while day <= pd.Timestamp(t1):
+        roll = day + pd.Timedelta(hours=21)
+        if pd.Timestamp(t0) < roll <= pd.Timestamp(t1) and roll.weekday() < 5:
+            n += 3 if roll.weekday() == 2 else 1
+        day += pd.Timedelta(days=1)
+    return n
+
+
 def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instrument: str,
         costs: Costs = Costs(), account: AccountSettings = AccountSettings(),
         start: int = 0, end: int | None = None) -> Result:
@@ -119,11 +139,15 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
         pnl = _usd(instrument, pnl_quote, price)
         commission = costs.commission_per_100k * pos["units"] / 100_000 * 2
         pnl -= commission
+        nights = rollovers(times[pos["i"]], times[i])
+        swap = _usd(instrument, costs.swap_pips_per_night * pip * pos["units"] * nights, price) if nights else 0.0
+        pnl -= swap
         equity += pnl
         trades.append(Trade(d, times[pos["i"]].isoformat(), times[i].isoformat(), round(pos["entry"], 6),
                             round(price, 6), round(pos["stop"], 6), None if pos["target"] is None else round(pos["target"], 6),
                             pos["units"], round(pos["risk"], 2), round(pnl, 2), round(pnl / pos["risk"], 3), reason,
-                            i - pos["i"] + 1, round(pos["cost"] + commission, 2), times[pos["i"]].hour, pos["reason"]))
+                            i - pos["i"] + 1, round(pos["cost"] + commission + swap, 2), times[pos["i"]].hour, pos["reason"],
+                            nights, round(swap, 2)))
         pos = None
 
     for i in range(start, end):

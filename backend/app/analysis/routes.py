@@ -74,6 +74,25 @@ def scan_all(db: Session = Depends(get_db), _: User = Depends(get_current_user))
                 "calendar_connected": calendar.configured()}
 
 
+@router.get("/{instrument}/ladder")
+def analyse_ladder(instrument: str, tfs: str = "", db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Every timeframe from weekly down to 1-minute, on demand. M1/M5 only when asked for in `tfs`."""
+    from app.analysis.service import LADDER, LADDER_DEFAULT, ladder
+    try:
+        inst = check_instrument(instrument)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    want = tuple(t.strip().upper() for t in tfs.split(",") if t.strip()) or LADDER_DEFAULT
+    bad = [t for t in want if t not in LADDER]
+    if bad:
+        raise HTTPException(422, f"Unknown timeframe(s): {', '.join(bad)}. Use {', '.join(LADDER)}.")
+    try:
+        return {**ladder(db, inst, want), "disclaimer": DISCLAIMER,
+                "generated_at": datetime.now(timezone.utc).isoformat()}
+    except ProviderError as e:
+        raise _err(e)
+
+
 @router.get("/{instrument}")
 def analyse(instrument: str, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     try:

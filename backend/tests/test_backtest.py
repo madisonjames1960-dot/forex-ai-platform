@@ -170,3 +170,43 @@ def test_validate_runs_and_verdict_rules():
     assert decide(good, {"trades": 60, "expectancy_r": 0.15}, 0.3, {"expectancy_r": 0.1})[0] == "weak"
     bad = good | {"expectancy_r": -0.05, "profit_factor": 0.9}
     assert decide(bad, {"trades": 60, "expectancy_r": 0.15}, 0.8, {"expectancy_r": 0.1})[0] == "rejected"
+
+
+# ---------------- Phase C: richer Lab scoring ----------------
+
+def test_rollovers_count_wednesday_triple_and_skip_weekend():
+    from app.backtest.engine import rollovers
+    t = lambda d, h: pd.Timestamp(f"2026-12-{d:02d} {h:02d}:00", tz="UTC")  # noqa: E731  (Dec 14 2026 = Monday)
+    assert rollovers(t(14, 10), t(14, 20)) == 0           # same day, before 21:00
+    assert rollovers(t(14, 10), t(15, 10)) == 1           # Monday night
+    assert rollovers(t(16, 10), t(17, 10)) == 3           # Wednesday night = 3
+    assert rollovers(t(18, 22), t(21, 10)) == 0           # Friday after rollover -> Monday morning: none
+    assert rollovers(t(14, 10), t(21, 10)) == 7           # Mon..Fri nights = 1+1+3+1+1
+
+
+def test_new_metrics_and_swap_stress():
+    s = STRATEGIES["trend_following"]
+    out = validate(market(3000), s, "EUR_USD", Costs(), AccountSettings())
+    m = out["out_of_sample"]
+    if m["trades"]:
+        for k in ("sortino", "recovery_factor", "exposure_pct", "consistency", "avg_nights_held", "swap_usd"):
+            assert k in m
+        assert 0 <= m["exposure_pct"] <= 100 and m["swap_usd"] == 0   # normal run: swap not modelled
+    assert out["cost_stress"]["swap_pips_per_night"] == 0.5
+    assert out["overfitting"]["level"] in ("low", "medium", "high") and 0 <= out["overfitting"]["score"] <= 100
+    assert out["recommendation"]["action"] in ("approve", "monitor", "modify", "reject")
+
+
+def test_overfitting_score_and_recommendation():
+    from app.backtest.validation import overfitting, recommendation
+    solid = overfitting({"expectancy_r": 0.3}, {"expectancy_r": 0.27}, 0.9, 0.9)
+    assert solid["level"] == "low"
+    fitted = overfitting({"expectancy_r": 0.6}, {"expectancy_r": 0.05}, 0.1, 0.2)
+    assert fitted["level"] == "high"
+    ok_oos = {"expectancy_r": 0.2}
+    assert recommendation("promising", ok_oos, 0.9, {"expectancy_r": 0.1}, solid)["action"] == "approve"
+    assert recommendation("promising", ok_oos, 0.9, {"expectancy_r": 0.1}, fitted)["action"] == "reject"
+    assert recommendation("weak", ok_oos, 0.9, {"expectancy_r": -0.1}, solid)["action"] == "modify"
+    assert recommendation("weak", ok_oos, 0.4, {"expectancy_r": 0.1}, solid)["action"] == "modify"
+    assert recommendation("insufficient_trades", ok_oos, None, {}, solid)["action"] == "monitor"
+    assert "paper" in recommendation("promising", ok_oos, 0.9, {"expectancy_r": 0.1}, solid)["text"]

@@ -68,6 +68,12 @@ def compute(trades: list[Trade], equity: pd.Series, start_equity: float) -> dict
         "avg_bars_held": _r(np.mean([t.bars for t in trades]), 1),
         "total_costs_usd": _r(sum(t.cost_usd for t in trades), 2),
         "exit_reasons": {k: sum(1 for t in trades if t.exit_reason == k) for k in sorted({t.exit_reason for t in trades})},
+        "sortino": _r(_sortino(equity), 2),
+        "recovery_factor": _r(_recovery(trades, equity, start_equity), 2),
+        "exposure_pct": _r(_exposure(trades, equity), 1),
+        "consistency": _consistency(trades),
+        "avg_nights_held": _r(np.mean([t.nights for t in trades]), 2),
+        "swap_usd": _r(sum(t.swap_usd for t in trades), 2),
         "by_session": _group(trades, lambda t: session_of(t.entry_hour_utc)),
         "by_year": _group(trades, lambda t: t.entry_time[:4]),
         "by_direction": _group(trades, lambda t: "buy" if t.direction == 1 else "sell"),
@@ -89,3 +95,45 @@ def _sharpe(equity: pd.Series) -> float | None:
     if len(daily) < 60 or rets.std() == 0 or len(rets) < 20:
         return None
     return float(rets.mean() / rets.std() * math.sqrt(252))
+
+
+def _sortino(equity: pd.Series) -> float | None:
+    """Like Sharpe, but only falls count as risk (rises are not punished). Daily equity, annualised."""
+    daily = equity.dropna().resample("1D").last().dropna()
+    rets = daily.pct_change().dropna()
+    if len(daily) < 60 or len(rets) < 20:
+        return None
+    down = rets[rets < 0]
+    dd = float(np.sqrt((down ** 2).sum() / len(rets))) if len(down) else 0.0
+    return None if dd == 0 else float(rets.mean() / dd * math.sqrt(252))
+
+
+def _recovery(trades, equity: pd.Series, start_equity: float) -> float | None:
+    """Net profit divided by the largest fall in dollars. Above 2 = it earns back its worst fall comfortably."""
+    e = equity.dropna()
+    if e.empty:
+        return None
+    worst = float((e.cummax() - e).max())
+    net = sum(t.pnl_usd for t in trades)
+    return None if worst <= 0 else net / worst
+
+
+def _exposure(trades, equity: pd.Series) -> float | None:
+    """Share of the tested time a trade was open (%). Low exposure = less time carrying market risk."""
+    bars = len(equity)
+    return None if not bars else min(100.0, sum(t.bars for t in trades) / bars * 100)
+
+
+def _consistency(trades) -> dict:
+    """How evenly the result is spread over months, so one lucky month can't carry everything."""
+    months: dict = {}
+    for t in trades:
+        months[t.exit_time[:7]] = months.get(t.exit_time[:7], 0.0) + t.r
+    if not months:
+        return {"months": 0}
+    vals = list(months.values())
+    total = sum(vals)
+    best = max(vals)
+    return {"months": len(vals), "positive_months_pct": _r(sum(1 for v in vals if v > 0) / len(vals) * 100, 1),
+            "best_month_share_pct": _r(best / total * 100, 1) if total > 0 else None,
+            "by_month_r": {k: _r(v, 2) for k, v in sorted(months.items())}}

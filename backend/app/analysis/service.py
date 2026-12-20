@@ -12,7 +12,14 @@ from app.core.config import get_settings
 from app.market_data import service as market
 from app.market_data.instruments import pip_size
 
-TIMEFRAMES = ("D", "H4", "H1")
+TIMEFRAMES = ("D", "H4", "H1")  # the core three used by the scanner, conditions and the trading engine
+# Extra timeframes, fetched only when asked for (one pair at a time). M1/M5 are never fetched unless named.
+LADDER = ("W", "D", "H4", "H1", "M30", "M15", "M5", "M1")
+LADDER_DEFAULT = ("W", "D", "H4", "H1", "M30", "M15")
+LABELS = {"W": "Weekly", "D": "Daily", "H4": "4-hour", "H1": "1-hour", "M30": "30-min", "M15": "15-min",
+          "M5": "5-min", "M1": "1-min"}
+# Short timeframes go stale fast, so they are cached for less time (seconds).
+CACHE_CAP = {"M1": 30, "M5": 60, "M15": 120, "M30": 300}
 BARS = 300
 MIN_BARS = 220  # EMA200 + margin
 
@@ -89,7 +96,7 @@ def _tf_analysis(db: Session, instrument: str, tf: str) -> dict:
     key = (instrument, tf)
     with _lock:
         hit = _cache.get(key)
-        if hit and time.monotonic() - hit[0] < s.analysis_cache_seconds:
+        if hit and time.monotonic() - hit[0] < min(s.analysis_cache_seconds, CACHE_CAP.get(tf, 10 ** 9)):
             return hit[1]
     res = market.get_candles(db, instrument, tf, BARS)
     df = bars_to_frame(res["candles"])
@@ -141,3 +148,46 @@ def analyse_instrument(db: Session, instrument: str) -> dict:
     align = alignment(tfs)
     return {"instrument": instrument, "timeframes": tfs, "alignment": align,
             "summary": summary_text(instrument, tfs, align)}
+
+
+def ladder(db: Session, instrument: str, tfs: tuple) -> dict:
+    """Bias, regime and volatility on each requested timeframe, highest first, plus a plain-English read of
+    where they agree. Built only from candle maths (no AI)."""
+    tfs = tuple(t for t in LADDER if t in tfs)
+    rows = {t: _tf_analysis(db, instrument, t) for t in tfs}
+    ok = [t for t in tfs if rows[t].get("ok")]
+    biases = [rows[t]["bias"] for t in ok]
+    bull, bear = biases.count("bullish"), biases.count("bearish")
+    higher = [rows[t]["bias"] for t in ok if t in ("W", "D", "H4")]
+    lower = [rows[t]["bias"] for t in ok if t not in ("W", "D", "H4")]
+    name = instrument.replace("_", "/")
+    if not ok:
+        verdict, text = "insufficient_data", f"Not enough clean data to analyse {name}."
+    elif bull == len(ok) or bear == len(ok):
+        side = "bullish" if bull else "bearish"
+        verdict, text = f"aligned_{side}", f"{name} is {side} on every timeframe checked ({len(ok)})."
+    else:
+        hb = max(set(higher), key=higher.count) if higher else None
+        lb = max(set(lower), key=lower.count) if lower else None
+        if hb and hb != "neutral" and lb and lb not in (hb, "neutral"):
+            verdict = "pullback_" + hb
+            text = (f"{name}: the bigger picture is {hb}, but the shorter timeframes are moving the other way "
+                    f"— a pullback inside the {hb} trend, or the start of a turn.")
+        elif hb and hb != "neutral":
+            verdict, text = "higher_" + hb, f"{name}: higher timeframes lean {hb}; shorter ones are not clear yet."
+        else:
+            verdict, text = "mixed", f"{name}: timeframes disagree, so direction is unclear. Standing aside is a valid choice."
+    out = []
+    for t in tfs:
+        a = rows[t]
+        row = {"timeframe": t, "label": LABELS[t], "ok": bool(a.get("ok")), "reason": a.get("reason"),
+               "data": a.get("data")}
+        if a.get("ok"):
+            row |= {"bias": a["bias"], "bias_score": a["bias_score"], "regime": a["regime"].get("regime"),
+                    "trend_direction": a["regime"].get("direction"), "adx": a["regime"].get("adx"),
+                    "rsi": a["rsi"], "atr_pips": a["atr_pips"], "volatility": a["volatility"].get("state"),
+                    "structure": a["structure"].get("trend"), "last_time": a["last_time"],
+                    "support": a["support"], "resistance": a["resistance"]}
+        out.append(row)
+    return {"instrument": instrument, "timeframes": out, "verdict": verdict, "summary": text,
+            "bullish": bull, "bearish": bear, "checked": len(ok)}

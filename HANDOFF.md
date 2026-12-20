@@ -298,3 +298,16 @@ Risk engine (`app/risk/engine.py`, all pure, AI can't change them), new Settings
 - Already existed and kept: emergency stop, close-all, new-trades switch (= autonomous on/off), per-pair deployments.
 - Validation: correlated cap ≥ risk per trade; total cap ≥ correlated cap. Older pages that omit the new fields keep values.
 - AccountState.open_positions tuples now carry a 4th item: risk to stop (USD).
+
+### Phase C — DONE (306 pytest pass; next build clean)
+- **Timeframe ladder** `GET /api/analysis/{pair}/ladder?tfs=` (service `ladder()`): W, D, H4, H1, M30, M15 by default;
+  M5/M1 only when named (UI checkbox). Highest first; verdict aligned / pullback (higher vs lower disagree) /
+  higher_* / mixed + plain-English summary. Short timeframes cached briefly (`CACHE_CAP`). The core D/H4/H1 analysis
+  used by the scanner/conditions/trading is unchanged. Pair page chart now offers M1…W.
+- **Lab metrics** (`backtest/metrics.py`): Sortino, recovery factor, time in market, monthly consistency
+  (winning months %, best month's share, R by month), average nights held, swap.
+- **Swap**: backtester counts rollovers (21:00 UTC, Wednesday ×3, `rollovers()`); `Costs.swap_pips_per_night`
+  (0 normally — real swap varies by broker/direction); the cost stress test now also charges 0.5 pip per night.
+- **Overfitting score** 0–100 (in→out drop 40, walk-forward efficiency 30, fragile settings 30) and a
+  **recommendation**: approve (demo only) / monitor / modify / reject. A "promising" run with a high overfitting
+  score is rejected and cannot be switched on. Old runs (no recommendation stored) behave as before.

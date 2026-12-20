@@ -109,12 +109,16 @@ def eligible(db: Session = Depends(get_db), _: User = Depends(get_current_user))
     out = []
     for (key, inst), r in _latest_runs(db).items():
         s = registry.get(db, key)
-        ok = r.verdict == "promising" and s is not None and s.version == r.version
+        overfit_reject = ((r.summary or {}).get("recommendation") or {}).get("action") == "reject"
+        ok = r.verdict == "promising" and s is not None and s.version == r.version and not overfit_reject
         out.append({"strategy": key, "strategy_name": registry.name_of(db, key), "instrument": inst, "run_id": r.id,
                     "verdict": r.verdict, "version": r.version, "eligible": ok, "tested": tested_odds(r),
                     "why_not": None if ok else ("This learned method is not approved right now." if s is None
                                                  else "Strategy changed since this test; re-run it." if s.version != r.version
-                                                 else f"Latest Lab verdict is '{r.verdict}'. Only 'promising' can be paper traded.")})
+                                                 else "Lab says the result looks fitted to the past (overfitting score high)." if overfit_reject and r.verdict == "promising"
+                                                 else f"Latest Lab verdict is '{r.verdict}'. Only 'promising' can be paper traded."),
+                    "recommendation": (r.summary or {}).get("recommendation"),
+                    "overfitting": (r.summary or {}).get("overfitting")})
     out.sort(key=lambda x: (not x["eligible"], x["strategy"], x["instrument"]))
     return {"items": out}
 
@@ -136,6 +140,8 @@ def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(g
     run = _latest_runs(db).get((body.strategy, inst))
     if run is None or run.verdict != "promising" or run.version != s.version:
         raise HTTPException(409, "Only strategies whose latest Lab test is 'promising' (same version) can be paper traded.")
+    if ((run.summary or {}).get("recommendation") or {}).get("action") == "reject":
+        raise HTTPException(409, "The Lab rejected this result as likely fitted to the past (overfitting score high).")
     dep = db.scalar(select(StrategyDeployment).where(StrategyDeployment.strategy == body.strategy,
                                                      StrategyDeployment.instrument == inst))
     if dep is None:

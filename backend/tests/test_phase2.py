@@ -251,7 +251,7 @@ def oanda_like(request: httpx.Request):
         return httpx.Response(200, json={"prices": [{"instrument": i, "time": now, "bids": [{"price": "1.10000"}],
                                                      "asks": [{"price": "1.10010"}], "tradeable": True}
                                                     for i in request.url.params["instruments"].split(",")]})
-    step = {"D": 1440, "H4": 240, "H1": 60}[request.url.params["granularity"]]
+    step = {"W": 10080, "D": 1440, "H4": 240, "H1": 60, "M30": 30, "M15": 15, "M5": 5, "M1": 1}[request.url.params["granularity"]]
     df = trend_frame(int(request.url.params["count"]))
     t0 = datetime(2026, 1, 5, tzinfo=timezone.utc)
     candles, t = [], t0
@@ -270,6 +270,23 @@ def test_analysis_and_scan_endpoints(client, auth):
     s = client.get("/api/analysis/scan", headers=auth).json()
     assert len(s["pairs"]) == 7 and s["calendar_connected"] is False
     assert client.get("/api/analysis/DOGE_USD", headers=auth).status_code == 404
+
+
+def test_timeframe_ladder_on_demand(client, auth):
+    seen = []
+
+    def spy(request):
+        if "granularity" in request.url.params:
+            seen.append(request.url.params["granularity"])
+        return oanda_like(request)
+    market.set_adapter(OandaAdapter("tok", "001", transport=httpx.MockTransport(spy)))
+    a = client.get("/api/analysis/EUR_USD/ladder", headers=auth).json()
+    assert [r["timeframe"] for r in a["timeframes"]] == ["W", "D", "H4", "H1", "M30", "M15"]
+    assert "M1" not in seen and "M5" not in seen          # never fetched unless asked for
+    assert a["verdict"] and a["summary"] and all(r["ok"] for r in a["timeframes"])
+    b = client.get("/api/analysis/EUR_USD/ladder?tfs=m1,M5,H1", headers=auth).json()
+    assert [r["timeframe"] for r in b["timeframes"]] == ["H1", "M5", "M1"]   # always highest first
+    assert client.get("/api/analysis/EUR_USD/ladder?tfs=Y", headers=auth).status_code == 422
 
 
 def test_scan_without_provider(client, auth):

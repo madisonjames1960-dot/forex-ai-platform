@@ -171,7 +171,13 @@ export type Group = Record<string, { trades: number; win_rate: number | null; ex
 export type Metrics = { trades: number; win_rate: number | null; profit_factor: number | null; expectancy_r: number | null;
   avg_win_r?: number | null; avg_loss_r?: number | null; net_profit_usd?: number; net_return_pct: number | null; max_drawdown_pct: number | null;
   sharpe: number | null; max_consecutive_wins?: number; max_consecutive_losses?: number; avg_bars_held?: number; total_costs_usd?: number;
-  exit_reasons?: Record<string, number>; by_session?: Group; by_year?: Group; by_direction?: Group };
+  exit_reasons?: Record<string, number>; by_session?: Group; by_year?: Group; by_direction?: Group;
+  sortino?: number | null; recovery_factor?: number | null; exposure_pct?: number | null; avg_nights_held?: number | null;
+  swap_usd?: number | null; consistency?: { months: number; positive_months_pct?: number | null; best_month_share_pct?: number | null;
+    by_month_r?: Record<string, number> } };
+export type Overfitting = { score: number; level: "low" | "medium" | "high"; meaning: string;
+  parts: { in_vs_out_drop: number; walk_forward: number; fragility: number } };
+export type Recommendation = { action: "approve" | "monitor" | "modify" | "reject"; text: string };
 export type LabTrade = { direction: number; entry_time: string; exit_time: string; entry: number; exit: number; stop: number;
   target: number | null; units: number; pnl_usd: number; r: number; exit_reason: string; bars: number; cost_usd: number; reason: string };
 export type RunDetail = { id: number; job_id: number; strategy: string; strategy_name: string; description: string; version: string;
@@ -183,7 +189,9 @@ export type RunDetail = { id: number; job_id: number; strategy: string; strategy
       windows: { start: string; end: string; params: Record<string, number>; train_expectancy_r: number | null; test_trades: number;
         test_expectancy_r: number | null; test_profit_factor: number | null }[] };
     stability: { oos_profitable_share: number | null; is_profitable_share: number; settings_tested: number };
-    cost_stress: { expectancy_r: number | null; profit_factor: number | null; spread_multiplier: number; slippage_pips: number };
+    cost_stress: { expectancy_r: number | null; profit_factor: number | null; spread_multiplier: number; slippage_pips: number;
+      swap_pips_per_night?: number; swap_usd?: number | null };
+    overfitting?: Overfitting; recommendation?: Recommendation;
     equity_full: { time: number; value: number }[]; equity_oos: { time: number; value: number }[];
     oos_trades: LabTrade[]; skipped_signals_oos: number } };
 
