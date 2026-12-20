@@ -189,7 +189,7 @@ export default function TradingPage() {
                   return (
                     <tr key={p.id} className="border-b border-line/60 last:border-0">
                       <td className="px-4 py-2 sm:pl-0"><span className={p.direction === 1 ? "text-up" : "text-down"}>{p.direction === 1 ? "Buy" : "Sell"}</span> {p.instrument.replace("_", "/")} {p.simulated ? <Badge>SIM</Badge> : <Badge tone="accent">{bi?.title ?? "Broker"} #{p.broker_trade_id}</Badge>}</td>
-                      <td className="px-2 text-xs text-muted">{p.strategy}</td>
+                      <td className="px-2 text-xs text-muted">{p.strategy}{p.manage_note && <span className="block text-[11px] text-accent-2" title={p.manage_note}>{p.manage_note.split(". ").filter(Boolean).at(-1)}</span>}</td>
                       <td className="num px-2 text-right">{p.units.toLocaleString()}</td>
                       <td className="num px-2 text-right">{p.entry_price.toFixed(dp)}</td>
                       <td className="num px-2 text-right text-down">{p.stop.toFixed(dp)}</td>

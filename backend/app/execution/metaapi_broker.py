@@ -291,6 +291,38 @@ class MetaApiBroker(RealBroker):
             raise BrokerError(f"The broker did not close the trade: {j.get('message') or j.get('stringCode')}")
         return self.sync_closed(pos, reason)
 
+    def _trade_action(self, body: dict, what: str) -> dict:
+        r = self._req("POST", "/trade", json=body)
+        if r.status_code >= 400:
+            raise BrokerError(f"MetaApi could not {what}: {_err(r)}")
+        j = r.json()
+        if j.get("stringCode") not in DONE_CODES:
+            raise BrokerError(f"The broker did not {what}: {j.get('message') or j.get('stringCode')}")
+        return j
+
+    def move_stop(self, pos: Position, new_stop: float) -> None:
+        digits = int(self.spec(pos.instrument).get("digits") or (3 if pos.instrument.endswith("JPY") else 5))
+        body = {"actionType": "POSITION_MODIFY", "positionId": str(pos.broker_trade_id), "stopLoss": round(new_stop, digits)}
+        if pos.target is not None:
+            body["takeProfit"] = round(float(pos.target), digits)  # keep the target (MT5 replaces both)
+        self._trade_action(body, "move the stop")
+        pos.stop = round(new_stop, digits)
+        self.db.commit()
+
+    def close_part(self, pos: Position, units: int, price: float, now: datetime) -> float:
+        from app.risk.engine import usd
+        lots = self.lots_for(pos.instrument, int(min(units, pos.units - 1)))
+        if lots <= 0:
+            return 0.0  # below the broker's smallest size: keep the whole trade
+        self._trade_action({"actionType": "POSITION_PARTIAL", "positionId": str(pos.broker_trade_id), "volume": lots},
+                           "close part of the trade")
+        done = int(round(lots * self._contract(pos.instrument)))
+        pnl = usd(pos.instrument, (price - float(pos.entry_price)) * pos.direction * done, price)  # estimate; the final
+        pos.units -= done  # result is rebuilt from the broker's deals when the trade closes
+        pos.partial_pnl_usd = round(float(pos.partial_pnl_usd or 0) + pnl, 2)
+        self.db.commit()
+        return pnl
+
     def sync_closed(self, pos: Position, reason: str | None = None) -> Position:
         """Record a position the broker has closed, from the broker's own deals."""
         deals = self._get(f"/history-deals/position/{pos.broker_trade_id}")

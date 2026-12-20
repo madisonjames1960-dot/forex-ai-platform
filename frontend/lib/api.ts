@@ -199,11 +199,13 @@ export type RunDetail = { id: number; job_id: number; strategy: string; strategy
 export type ControlsState = { mode: "analysis_only" | "paper" | "live"; new_trades_enabled: boolean; emergency_stop: boolean };
 export type PaperAccountInfo = { balance: number; equity: number; unrealised: number; realised_today: number; today_pnl: number;
   week_pnl: number; peak_equity: number; drawdown_pct: number; margin_used: number; open_positions: number;
-  starting_balance: number; prices_missing_for: string[]; simulated: boolean; broker?: string; margin_available?: number | null };
+  starting_balance: number; prices_missing_for: string[]; simulated: boolean; broker?: string; margin_available?: number | null;
+  streak_pause?: string | null; strategy_pauses?: Record<string, string> };
 export type PositionRow = { id: number; simulated: boolean; broker: string; broker_trade_id: string | null; strategy: string; version: string; instrument: string; direction: number;
   units: number; entry_price: number; stop: number; target: number | null; risk_usd: number; reason: string; status: "open" | "closed";
   opened_at: string; closed_at: string | null; exit_price: number | null; exit_reason: string | null; pnl_usd: number | null;
-  r: number | null; mfe_pips: number; mae_pips: number; cost_usd: number; unrealised_usd?: number | null };
+  r: number | null; mfe_pips: number; mae_pips: number; cost_usd: number; unrealised_usd?: number | null;
+  initial_stop?: number | null; partial_pnl_usd?: number; manage_note?: string | null };
 export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
   ai_review: "off" | "advisory" | "veto";
   params: Record<string, number>; backtest_run_id: number; last_bar_time: string | null };
@@ -233,7 +235,9 @@ export function oddsText(o: TestedOdds | null | undefined): string {
 export type RiskSettingsT = { risk_per_trade_pct: number; max_daily_loss_pct: number; max_weekly_loss_pct: number; max_drawdown_pct: number;
   max_open_positions: number; max_positions_per_currency: number; min_reward_risk: number; min_stop_pips: number; max_leverage: number;
   block_when_calendar_unknown: boolean; allowed_sessions: string[]; max_total_risk_pct: number; max_correlated_risk_pct: number;
-  max_slippage_stop_pct: number; min_stop_atr: number; disabled_strategies?: string[]; updated_at?: string | null; updated_by?: string | null };
+  max_slippage_stop_pct: number; min_stop_atr: number; disabled_strategies?: string[];
+  max_losing_streak: number; streak_pause_hours: number; weekend_cutoff_hours: number; min_demo_trades: number;
+  be_at_r: number; trail_atr: number; partial_at_r: number; partial_pct: number; close_before_weekend: boolean; updated_at?: string | null; updated_by?: string | null };
 export type GroupUsd = Record<string, { trades: number; win_rate: number; expectancy_r: number; net_usd: number }>;
 export type Analytics = { metrics: { trades: number; win_rate?: number; profit_factor?: number | null; expectancy_r?: number; net_usd?: number;
   avg_win_usd?: number | null; avg_loss_usd?: number | null; max_consecutive_losses?: number; total_costs_usd?: number;

@@ -33,7 +33,9 @@ def _pos(p: Position, quotes: dict | None = None) -> dict:
          "closed_at": p.closed_at.isoformat() if p.closed_at else None,
          "exit_price": None if p.exit_price is None else float(p.exit_price), "exit_reason": p.exit_reason,
          "pnl_usd": None if p.pnl_usd is None else float(p.pnl_usd), "r": None if p.r is None else float(p.r),
-         "mfe_pips": float(p.mfe_pips), "mae_pips": float(p.mae_pips), "cost_usd": float(p.cost_usd)}
+         "mfe_pips": float(p.mfe_pips), "mae_pips": float(p.mae_pips), "cost_usd": float(p.cost_usd),
+         "initial_stop": None if p.initial_stop is None else float(p.initial_stop),
+         "partial_pnl_usd": float(p.partial_pnl_usd or 0), "manage_note": p.manage_note}
     if quotes is not None and p.status == "open":
         u = st.unrealised(p, quotes)
         d["unrealised_usd"] = None if u is None else round(u, 2)
@@ -483,8 +485,16 @@ RISK_FIELDS = {  # name: (min, max, direction that is LOOSER)
     "min_reward_risk": (0.5, 5.0, "down"), "min_stop_pips": (1.0, 100.0, "down"), "max_leverage": (1.0, 30.0, "up"),
     "max_total_risk_pct": (0.2, 10.0, "up"), "max_correlated_risk_pct": (0.1, 5.0, "up"),
     "max_slippage_stop_pct": (5.0, 100.0, "up"), "min_stop_atr": (0.0, 3.0, "down"),
+    "max_losing_streak": (2, 10, "up"), "streak_pause_hours": (1, 168, "down"),
+    "weekend_cutoff_hours": (0.0, 24.0, "down"), "min_demo_trades": (10, 200, "down"),
+    # trade management: protects open profit; turning it on or off is not "loosening"
+    "be_at_r": (0.0, 5.0, None), "trail_atr": (0.0, 5.0, None), "partial_at_r": (0.0, 5.0, None),
+    "partial_pct": (10.0, 90.0, None),
 }
-NEW_RISK_FIELDS = ("max_total_risk_pct", "max_correlated_risk_pct", "max_slippage_stop_pct", "min_stop_atr")
+INT_FIELDS = {"max_open_positions", "max_positions_per_currency", "max_losing_streak", "streak_pause_hours", "min_demo_trades"}
+NEW_RISK_FIELDS = ("max_total_risk_pct", "max_correlated_risk_pct", "max_slippage_stop_pct", "min_stop_atr",
+                   "max_losing_streak", "streak_pause_hours", "weekend_cutoff_hours", "min_demo_trades",
+                   "be_at_r", "trail_atr", "partial_at_r", "partial_pct", "close_before_weekend")
 SESSION_NAMES = [s[0] for s in SESSIONS]
 
 
@@ -505,6 +515,15 @@ class RiskIn(BaseModel):
     max_correlated_risk_pct: float | None = None
     max_slippage_stop_pct: float | None = None
     min_stop_atr: float | None = None
+    max_losing_streak: int | None = None
+    streak_pause_hours: int | None = None
+    weekend_cutoff_hours: float | None = None
+    min_demo_trades: int | None = None
+    be_at_r: float | None = None
+    trail_atr: float | None = None
+    partial_at_r: float | None = None
+    partial_pct: float | None = None
+    close_before_weekend: bool | None = None
 
     @field_validator("allowed_sessions")
     @classmethod
@@ -516,10 +535,10 @@ class RiskIn(BaseModel):
 
 
 def _risk_dict(rs) -> dict:
-    d = {k: float(getattr(rs, k)) if k not in ("max_open_positions", "max_positions_per_currency") else int(getattr(rs, k))
-         for k in RISK_FIELDS}
+    d = {k: float(getattr(rs, k)) if k not in INT_FIELDS else int(getattr(rs, k)) for k in RISK_FIELDS}
     return d | {"block_when_calendar_unknown": rs.block_when_calendar_unknown, "allowed_sessions": list(rs.allowed_sessions or []),
                 "disabled_strategies": list(rs.disabled_strategies or []),
+                "close_before_weekend": bool(rs.close_before_weekend),
                 "updated_at": rs.updated_at.isoformat() if rs.updated_at else None, "updated_by": rs.updated_by}
 
 
@@ -535,7 +554,8 @@ def put_risk(body: RiskIn, db: Session = Depends(get_db), user: User = Depends(g
     rs = st.risk_settings(db)
     for k in NEW_RISK_FIELDS:
         if data[k] is None:
-            data[k] = float(getattr(rs, k))
+            v = getattr(rs, k)
+            data[k] = bool(v) if k == "close_before_weekend" else int(v) if k in INT_FIELDS else float(v)
     for k, (lo, hi, _) in RISK_FIELDS.items():
         if not lo <= data[k] <= hi:
             raise HTTPException(422, f"{k} must be between {lo} and {hi}.")
@@ -548,7 +568,7 @@ def put_risk(body: RiskIn, db: Session = Depends(get_db), user: User = Depends(g
     if data["max_total_risk_pct"] < data["max_correlated_risk_pct"]:
         raise HTTPException(422, "Total open risk limit cannot be smaller than the correlated risk limit.")
     before = _risk_dict(rs)
-    loosened = [k for k, (_, _, way) in RISK_FIELDS.items()
+    loosened = [k for k, (_, _, way) in RISK_FIELDS.items() if way
                 if (way == "up" and data[k] > before[k]) or (way == "down" and data[k] < before[k])]
     if before["block_when_calendar_unknown"] and not data["block_when_calendar_unknown"]:
         loosened.append("block_when_calendar_unknown")

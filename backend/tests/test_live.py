@@ -91,6 +91,20 @@ def test_live_trades_then_switch_off_keeps_managing(client, auth, fake, oanda_ac
     allow_unknown_calendar(client, ann)
     client.post("/api/system/mode", headers=ann, json={"mode": "paper"})
     assert client.post("/api/system/new-trades", headers=ann, json={"on": True}).status_code == 200
+    # Phase G: without a demo record, real money is refused by the risk engine (nothing reaches the broker)
+    db = next(get_db())
+    with as_user(db, me):
+        run_cycle(db, NOW)
+        from app.db.models import Decision, StrategyDeployment
+        d = db.scalars(select(Decision).order_by(Decision.id.desc())).first()
+        assert d.outcome == "rejected" and "demo trades" in d.reason
+        for dep in db.scalars(select(StrategyDeployment)).all():
+            dep.last_bar_time = None  # let the same bar be tried again
+        db.commit()
+    db.close()
+    assert len(oanda_accounts["ann"].open()) == 0
+    import app.trading.state as st_mod
+    monkeypatch.setattr(st_mod, "demo_record", lambda *a, **k: (True, "Demo record: 25 trades, +0.30R per trade."))
     db = next(get_db())
     with as_user(db, me):
         run_cycle(db, NOW)

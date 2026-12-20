@@ -32,6 +32,7 @@ class Limits:
     max_slippage_stop_pct: float = 25.0   # price may move at most this % of the stop distance since the signal
     min_stop_atr: float = 0.5             # stop must be at least this many ATRs away (0 = off)
     disabled_strategies: tuple = ()       # strategies switched off everywhere
+    weekend_cutoff_hours: float = 4.0     # no new trades this close to Friday's close (0 = off)
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,9 @@ class AccountState:
     open_positions: tuple = ()  # (instrument, direction, notional_usd[, risk_to_stop_usd])
     # What the open trades could still lose from here if every one of them hit its stop (USD, >= 0).
     open_risk_usd: float = 0.0
+    # Losing-streak pauses worked out from the trade history: account-wide, and per strategy {key: message}.
+    streak_pause: str | None = None
+    strategy_pauses: tuple = ()  # ((strategy, message), ...)
 
 
 @dataclass(frozen=True)
@@ -85,6 +89,9 @@ class Controls:
     emergency_stop: bool
     broker_ok: bool = True
     broker_note: str = ""
+    real_money: bool = False      # the order would go to a real-money account
+    demo_ok: bool = True          # this strategy+pair has a good enough demo record for real money
+    demo_note: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,6 +100,7 @@ class MarketState:
     active_sessions: frozenset
     news_known: bool
     news_blocking: tuple = ()  # titles of high-impact events inside the block window
+    hours_to_weekend: float | None = None  # hours until Friday's close (17:00 New York)
 
 
 @dataclass
@@ -174,6 +182,13 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
     add("New trades", ctl.new_trades_enabled, "New trades are switched off." if not ctl.new_trades_enabled else "Allowed.")
     add("Broker", ctl.broker_ok, ctl.broker_note or ("Connected." if ctl.broker_ok else "Broker not reachable."))
 
+    if ctl.real_money:
+        add("Demo record", ctl.demo_ok, ctl.demo_note or ("Good demo record." if ctl.demo_ok else "No demo record yet."))
+    if acct.streak_pause:
+        add("Losing streak", False, acct.streak_pause)
+    sp = dict(acct.strategy_pauses).get(p.strategy)
+    if sp:
+        add("Strategy losing streak", False, sp)
     if p.strategy in lim.disabled_strategies:
         add("Strategy switched on", False, f"Strategy {p.strategy} is switched off.")
     if lim.enabled_instruments:
@@ -190,6 +205,9 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
         sp = (q.ask - q.bid) / pip
         mx = MAX_SPREAD_PIPS.get(inst, 2.5)
         add("Spread", sp <= mx, f"Spread {sp:.1f} pips (limit {mx}).")
+    if lim.weekend_cutoff_hours and mkt.hours_to_weekend is not None and mkt.hours_to_weekend < lim.weekend_cutoff_hours:
+        add("Weekend", False, f"Only {mkt.hours_to_weekend:.1f} h to Friday's close (no new trades in the last "
+                              f"{lim.weekend_cutoff_hours:g} h: prices can jump past stops over the weekend).")
     sess_ok = bool(mkt.active_sessions & set(lim.allowed_sessions))
     add("Session", sess_ok, f"Active sessions {sorted(mkt.active_sessions) or 'none'}; allowed {list(lim.allowed_sessions)}.")
     if mkt.news_blocking:

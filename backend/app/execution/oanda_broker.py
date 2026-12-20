@@ -260,9 +260,38 @@ class OandaBroker(RealBroker):
             raise BrokerError("OANDA did not confirm the close. It will be checked again next cycle.")
         closed = fill.get("tradesClosed") or []
         pnl = sum(float(c.get("realizedPL", 0)) + float(c.get("financing", 0)) for c in closed) if closed else float(fill.get("pl", 0))
+        pnl += float(pos.partial_pnl_usd or 0)  # parts taken off earlier belong to the same trade
         self._record_close(pos, float(fill["price"]), pnl, reason, parse_time(fill["time"]) if fill.get("time") else now,
                            float(fill.get("halfSpreadCost") or 0))
         return pos
+
+    def move_stop(self, pos: Position, new_stop: float) -> None:
+        r = self._req("PUT", f"/trades/{pos.broker_trade_id}/orders",
+                      json={"stopLoss": {"price": price_str(pos.instrument, new_stop), "timeInForce": "GTC"}})
+        if r.status_code >= 400:
+            raise BrokerError(f"OANDA did not move the stop: {self._err(r)}")
+        if not r.json().get("stopLossOrderTransaction"):
+            raise BrokerError("OANDA did not confirm the new stop.")
+        pos.stop = float(price_str(pos.instrument, new_stop))
+        self.db.commit()
+
+    def close_part(self, pos: Position, units: int, price: float | None, now: datetime) -> float:
+        units = int(min(units, pos.units - 1))
+        if units <= 0:
+            return 0.0
+        r = self._req("PUT", f"/trades/{pos.broker_trade_id}/close", json={"units": str(units)})
+        if r.status_code >= 400:
+            raise BrokerError(f"OANDA did not close part of the trade: {self._err(r)}")
+        fill = r.json().get("orderFillTransaction") or {}
+        red = fill.get("tradeReduced")
+        if not red:
+            raise BrokerError("OANDA did not confirm the partial close.")
+        pnl = float(red.get("realizedPL", 0)) + float(red.get("financing", 0))
+        pos.units -= abs(int(float(red.get("units", units))))
+        pos.partial_pnl_usd = round(float(pos.partial_pnl_usd or 0) + pnl, 2)
+        pos.cost_usd = round(float(pos.cost_usd) + abs(float(fill.get("halfSpreadCost") or 0)), 2)
+        self.db.commit()
+        return pnl
 
     def sync_closed(self, pos: Position) -> Position:
         """Record a trade OANDA already closed (stop-loss, take-profit or closed elsewhere)."""

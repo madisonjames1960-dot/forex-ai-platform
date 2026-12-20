@@ -161,6 +161,8 @@ export function RiskMeterPanel({ usage, error }: { usage: RiskUsage | null; erro
       {!usage && !error && <Skeleton className="h-32" />}
       {usage && (
         <div className="space-y-3">
+          {usage.account.streak_pause && <p className="rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs text-warn">{usage.account.streak_pause}</p>}
+          {Object.values(usage.account.strategy_pauses ?? {}).map((m) => <p key={m} className="rounded-lg border border-warn/40 bg-warn/10 p-2 text-xs text-warn">{m}</p>)}
           {usage.meters.map((m) => {
             const color = m.pct >= 80 ? "bg-down" : m.pct >= 50 ? "bg-warn" : "bg-up";
             return (

@@ -161,6 +161,67 @@ def manage_positions(db: Session, broker: PaperBroker, quotes: dict, now: dateti
     return notes
 
 
+def manage_trades(db: Session, broker, quotes: dict, now: datetime, broker_name: str) -> list[str]:
+    """After-entry management for open trades: weekend close, break-even, trailing stop, partial profit.
+    Stops only ever move to LESS risk. Any broker error leaves the trade exactly as it was (its stop still holds)."""
+    from app.analysis.indicators import atr as _atr
+    from app.trading.manage import plan
+    notes = []
+    rs = st.risk_settings(db)
+    cfg = st.management(rs)
+    weekend = rs.close_before_weekend and 0 < st.hours_to_weekend(now) <= 0.5
+    if not cfg.on and not weekend:
+        return notes
+    for pos in db.scalars(select(Position).where(Position.status == "open", Position.broker == broker_name)).all():
+        q = quotes.get(pos.instrument)
+        if not q or q.get("stale"):
+            continue
+        d = pos.direction
+        px = q["bid"] if d == 1 else q["ask"]
+        try:
+            if weekend:
+                broker.close(pos, px, "weekend", now)
+                notes.append(f"{pos.instrument}: closed before the weekend.")
+                continue
+            if pos.initial_stop is None:  # first look: remember the original stop and size
+                pos.initial_stop, pos.initial_units = pos.stop, pos.units
+                db.commit()
+            pip = pip_size(pos.instrument)
+            entry = float(pos.entry_price)
+            fav = (px - entry) * d / pip
+            if fav > float(pos.mfe_pips or 0):
+                pos.mfe_pips = round(fav, 1)
+            best = entry + d * float(pos.mfe_pips or 0) * pip
+            atr = None
+            if cfg.trail_atr:
+                try:
+                    df = bars_to_frame(market.get_candles(db, pos.instrument, "H1", 60)["candles"])
+                    df = df[df["complete"]]
+                    a = float(_atr(df, 14).iloc[-1]) if len(df) > 20 else None
+                    atr = a if a and a == a else None
+                except (ProviderError, KeyError, ValueError):
+                    atr = None
+            act = plan(d, entry, float(pos.initial_stop), float(pos.stop), px, best, atr, cfg, pos.partial_taken,
+                       min_gap=2 * pip)
+            if act.partial_fraction:
+                units = int(int(pos.units) * act.partial_fraction)
+                got = broker.close_part(pos, units, px, now) if units > 0 else 0.0
+                pos.partial_taken = True  # once only, even if the part was too small to send
+                db.commit()
+                if units > 0:
+                    notes.append(f"{pos.instrument}: took {units} units off ({got:+.2f} USD).")
+            if act.new_stop is not None:
+                broker.move_stop(pos, act.new_stop)
+            if act.notes:
+                pos.manage_note = ((pos.manage_note + " ") if pos.manage_note else "") + " ".join(act.notes)
+                pos.manage_note = pos.manage_note[-1000:]
+                db.commit()
+        except (BrokerError, NotImplementedError) as e:
+            db.rollback()
+            notes.append(f"{pos.instrument}: trade management skipped ({e}); its stop is unchanged.")
+    return notes
+
+
 def _tested(db, dep) -> dict | None:
     """The Lab results (unseen-data part) of the test that allowed this strategy on this pair."""
     from app.db.models import BacktestRun
@@ -274,14 +335,21 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         acct_state, _ = st.account_state(db, quotes, now, summary)
         ev = calendar.event_risk(db, dep.instrument.split("_"), now)
         mkt = MarketState(sess["market_open"], frozenset(s["name"] for s in sess["sessions"] if s["active"]),
-                          ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]))
+                          ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]),
+                          st.hours_to_weekend(now))
         from app.analysis.indicators import atr as _atr
         a = _atr(df, 14).iloc[-1]
         prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy,
                         float(df["close"].iloc[-1]), float(a) if a == a and a > 0 else None)
         from app.market_data.specs import spec_for
-        result = evaluate(prop, quote, acct_state, lim, st.controls(st.system_state(db), broker_ok, broker_note), mkt,
-                          spec_for(db, dep.instrument))
+        ctl = st.controls(st.system_state(db), broker_ok, broker_note)
+        if getattr(broker, "live", False):  # real money: needs a good demo record for this strategy on this pair
+            tested = _tested(db, dep) or {}
+            ok_demo, demo_note = st.demo_record(db, dep.strategy, dep.instrument,
+                                                int(st.risk_settings(db).min_demo_trades), tested.get("expectancy_r"))
+            from dataclasses import replace as _replace
+            ctl = _replace(ctl, real_money=True, demo_ok=ok_demo, demo_note=demo_note)
+        result = evaluate(prop, quote, acct_state, lim, ctl, mkt, spec_for(db, dep.instrument))
         proposal = {"stop": sig.stop, "target": sig.target, "reason": sig.reason, "max_bars": sig.max_bars,
                     "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd,
                     "tested": _tested(db, dep)}
@@ -348,6 +416,7 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
     calendar.refresh(db, now)
     paper = PaperBroker(db, get_settings().paper_slippage_pips)
     notes += manage_positions(db, paper, quotes, now)  # leftover simulated positions are always managed
+    notes += manage_trades(db, paper, quotes, now, "paper")
     try:
         broker = make_broker(db)
     except BrokerError as e:
@@ -357,6 +426,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         summary, ok, bnote, bnotes = broker_check(db, broker, now)
         notes += bnotes
         notes += manage_broker_positions(db, broker, now)
+        if isinstance(broker, RealBroker):
+            notes += manage_trades(db, broker, quotes, now, broker.name)
     from app.trading.safety import sweep  # emergency stop / loss-limit policy, before any new trade
     notes += sweep(db, quotes, now, summary if broker is not None else None)
     if broker is not None:

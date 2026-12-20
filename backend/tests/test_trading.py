@@ -228,6 +228,18 @@ def test_phase_b_risk_settings_and_strategy_switch(client, auth, db, fake):
     assert r.json()["disabled_strategies"] == []
 
 
+def test_phase_g_settings(client, auth, db, fake):
+    s = client.get("/api/risk/settings", headers=auth).json()["settings"]
+    assert s["max_losing_streak"] == 4 and s["min_demo_trades"] == 20 and s["be_at_r"] == 0 and s["close_before_weekend"] is False
+    base = {k: v for k, v in s.items() if k not in ("updated_at", "updated_by")}
+    assert client.put("/api/risk/settings", headers=auth, json=base | {"min_demo_trades": 5}).status_code == 422
+    r = client.put("/api/risk/settings", headers=auth, json=base | {"be_at_r": 1.0, "trail_atr": 2.0, "close_before_weekend": True,
+                                                                    "min_demo_trades": 15, "max_losing_streak": 3})
+    assert r.status_code == 200 and r.json()["loosened"] == ["min_demo_trades"]  # management on/off is not loosening
+    out = r.json()["settings"]
+    assert out["be_at_r"] == 1.0 and out["close_before_weekend"] is True and out["max_losing_streak"] == 3
+
+
 def test_trading_day_boundaries():
     # 16:59 New York on Wed -> day started Tue 17:00 NY; 17:01 -> started Wed 17:00 NY (EST = UTC-5)
     assert st.day_start(datetime(2026, 12, 16, 21, 59, tzinfo=timezone.utc)) == datetime(2026, 12, 15, 22, 0, tzinfo=timezone.utc)

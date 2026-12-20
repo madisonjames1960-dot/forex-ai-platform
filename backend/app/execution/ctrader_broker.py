@@ -31,6 +31,7 @@ AUTH_URL = "https://id.ctrader.com/my/settings/openapi/grantingaccess/"
 APP_AUTH, APP_AUTH_RES = 2100, 2101
 ACCOUNT_AUTH, ACCOUNT_AUTH_RES = 2102, 2103
 NEW_ORDER = 2106
+AMEND_SLTP = 2110
 CLOSE_POSITION = 2111
 ASSET_LIST, ASSET_LIST_RES = 2112, 2113
 SYMBOLS_LIST, SYMBOLS_LIST_RES = 2114, 2115
@@ -441,6 +442,38 @@ class CTraderBroker(RealBroker):
         except BrokerRejected as e:
             raise BrokerError(f"cTrader could not close the trade: {e}")
         return self.sync_closed(pos, reason)
+
+    def move_stop(self, pos: Position, new_stop: float) -> None:
+        payload = {"ctidTraderAccountId": self.account_id, "positionId": int(pos.broker_trade_id), "stopLoss": new_stop}
+        if pos.target is not None:
+            payload["takeProfit"] = float(pos.target)  # cTrader removes a target that is not re-sent
+        try:
+            self.session().request(AMEND_SLTP, payload, {EXECUTION_EVENT})
+        except BrokerRejected as e:
+            raise BrokerError(f"cTrader did not move the stop: {e}")
+        p = next((x for x in self._positions() if str(x.get("positionId")) == str(pos.broker_trade_id)), None)
+        got = (p or {}).get("stopLoss")
+        if got is None or abs(float(got) - new_stop) > abs(new_stop) * 1e-4:
+            raise BrokerError("cTrader did not confirm the new stop.")
+        pos.stop = float(got)
+        self.db.commit()
+
+    def close_part(self, pos: Position, units: int, price: float, now: datetime) -> float:
+        from app.risk.engine import usd
+        vol = self.volume_for(pos.instrument, int(min(units, pos.units - 1)))
+        if vol <= 0:
+            return 0.0
+        try:
+            self.session().execute(CLOSE_POSITION, {"ctidTraderAccountId": self.account_id,
+                                                    "positionId": int(pos.broker_trade_id), "volume": vol})
+        except BrokerRejected as e:
+            raise BrokerError(f"cTrader could not close part of the trade: {e}")
+        done = vol // 100
+        pnl = usd(pos.instrument, (price - float(pos.entry_price)) * pos.direction * done, price)  # estimate; final
+        pos.units -= done  # result comes from cTrader's deals at the close
+        pos.partial_pnl_usd = round(float(pos.partial_pnl_usd or 0) + pnl, 2)
+        self.db.commit()
+        return pnl
 
     def sync_closed(self, pos: Position, reason: str | None = None) -> Position:
         """Record a position cTrader has closed, from cTrader's own deals."""

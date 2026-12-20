@@ -205,6 +205,20 @@ class RiskSettings(Owned, Base):
     max_slippage_stop_pct: Mapped[float] = mapped_column(Numeric(6, 2), default=25.0, server_default="25.0")
     min_stop_atr: Mapped[float] = mapped_column(Numeric(6, 2), default=0.5, server_default="0.5")
     disabled_strategies: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    # Phase G. Trade management (0 = off): move stop to entry at +X R, trail X ATRs behind the best price,
+    # take part of the trade off at +X R.
+    be_at_r: Mapped[float] = mapped_column(Numeric(6, 2), default=0, server_default="0")
+    trail_atr: Mapped[float] = mapped_column(Numeric(6, 2), default=0, server_default="0")
+    partial_at_r: Mapped[float] = mapped_column(Numeric(6, 2), default=0, server_default="0")
+    partial_pct: Mapped[float] = mapped_column(Numeric(6, 2), default=50, server_default="50")
+    # Pause after a losing streak (whole account, and each strategy on its own). 0 = off.
+    max_losing_streak: Mapped[int] = mapped_column(Integer, default=4, server_default="4")
+    streak_pause_hours: Mapped[int] = mapped_column(Integer, default=24, server_default="24")
+    # Weekend: no new trades in the last X hours before Friday's close; optionally close everything before it.
+    weekend_cutoff_hours: Mapped[float] = mapped_column(Numeric(6, 2), default=4, server_default="4")
+    close_before_weekend: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Real money only after this many demo/paper trades of the same strategy on the same pair, with a good result.
+    min_demo_trades: Mapped[int] = mapped_column(Integer, default=20, server_default="20")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
@@ -271,6 +285,12 @@ class Position(Owned, Base):
     mfe_pips: Mapped[float] = mapped_column(Numeric(10, 1), default=0)
     mae_pips: Mapped[float] = mapped_column(Numeric(10, 1), default=0)
     cost_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    # Phase G trade management. risk_usd and R always refer to the ORIGINAL trade.
+    initial_units: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    initial_stop: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    partial_pnl_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0, server_default="0")
+    partial_taken: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    manage_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class Decision(Owned, Base):

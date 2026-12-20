@@ -26,6 +26,14 @@ class Broker(ABC):
     @abstractmethod
     def close(self, pos: Position, price: float, reason: str, now: datetime) -> Position: ...
 
+    def move_stop(self, pos: Position, new_stop: float) -> None:
+        """Move the stop to LESS risk (the caller checks direction). Records the new stop only once confirmed."""
+        raise NotImplementedError
+
+    def close_part(self, pos: Position, units: int, price: float, now: datetime) -> float:
+        """Close `units` of an open trade; returns the realised USD result of that part."""
+        raise NotImplementedError
+
 
 class PaperBroker(Broker):
     """Fills at the live ask (buys) or bid (sells) plus slippage. Every fill is labelled simulated."""
@@ -64,7 +72,8 @@ class PaperBroker(Broker):
     def close(self, pos, price, reason, now):
         if pos.status != "open":
             return pos
-        pnl = usd(pos.instrument, (price - float(pos.entry_price)) * pos.direction * pos.units, price)
+        leg = usd(pos.instrument, (price - float(pos.entry_price)) * pos.direction * pos.units, price)
+        pnl = leg + float(pos.partial_pnl_usd or 0)  # whole trade, including any part taken off earlier
         pos.status, pos.closed_at, pos.exit_price, pos.exit_reason = "closed", now, price, reason
         pos.pnl_usd = round(pnl, 2)
         pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
@@ -72,6 +81,25 @@ class PaperBroker(Broker):
         pos.cost_usd = round(float(pos.cost_usd) + exit_cost, 2)
         from app.trading.state import paper_account
         acct = paper_account(self.db)
-        acct.balance = round(float(acct.balance) + pnl, 2)
+        acct.balance = round(float(acct.balance) + leg, 2)
         self.db.commit()
         return pos
+
+    def move_stop(self, pos, new_stop):
+        pos.stop = new_stop
+        self.db.commit()
+
+    def close_part(self, pos, units, price, now):
+        units = int(min(units, pos.units - 1))
+        if units <= 0:
+            return 0.0
+        pnl = usd(pos.instrument, (price - float(pos.entry_price)) * pos.direction * units, price)
+        cost = usd(pos.instrument, (float(pos.entry_spread) / 2 + self.slippage_pips * pip_size(pos.instrument)) * units, price)
+        pos.units -= units
+        pos.partial_pnl_usd = round(float(pos.partial_pnl_usd or 0) + pnl, 2)
+        pos.cost_usd = round(float(pos.cost_usd) + cost, 2)
+        from app.trading.state import paper_account
+        acct = paper_account(self.db)
+        acct.balance = round(float(acct.balance) + pnl, 2)
+        self.db.commit()
+        return pnl

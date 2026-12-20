@@ -311,3 +311,23 @@ Risk engine (`app/risk/engine.py`, all pure, AI can't change them), new Settings
 - **Overfitting score** 0–100 (in→out drop 40, walk-forward efficiency 30, fragile settings 30) and a
   **recommendation**: approve (demo only) / monitor / modify / reject. A "promising" run with a high overfitting
   score is rejected and cannot be switched on. Old runs (no recommendation stored) behave as before.
+
+### Phase G (owner asked for it, Dec 20) — DONE (319 pytest pass; build clean; Settings checked on phone)
+Owner's 4 extras: trade management, losing-streak pause, weekend guard, demo record before real money.
+- **Trade management** `app/trading/manage.py` (pure `plan()`) + `cycle.manage_trades()` every cycle for paper and
+  the real broker: break-even (`be_at_r`, stop to entry + 0.05R), trailing (`trail_atr` × H1 ATR behind best price,
+  starts at the break-even level or +1R), one partial close (`partial_at_r`, `partial_pct`). Stops only move to less
+  risk and never across price. All OFF by default (Lab results don't include them). Broker methods `move_stop` /
+  `close_part`: paper, OANDA (`PUT /trades/{id}/orders`, `PUT /trades/{id}/close {units}`), MetaApi
+  (`POSITION_MODIFY` keeps TP, `POSITION_PARTIAL`), cTrader (`AMEND_SLTP` 2110 re-sends TP, partial `CLOSE_POSITION`).
+  Only paper + OANDA are tested (mocks); MetaApi/cTrader follow their docs but are NOT verified against real servers.
+  A broker error leaves the trade unchanged. Position keeps one row: `initial_stop`, `initial_units`,
+  `partial_pnl_usd` (added at close for paper/OANDA; MetaApi/cTrader totals come from deals), `manage_note`.
+- **Losing streak** (`max_losing_streak` 4, `streak_pause_hours` 24): account-wide and per strategy; break-even
+  scratches don't count as losses. Shown on the risk meter.
+- **Weekend**: no new trades in the last `weekend_cutoff_hours` (4) before Friday 17:00 NY; optional
+  `close_before_weekend` closes everything in the last 30 min. Swap: real brokers' P/L already includes it;
+  the Lab stress test charges it (Phase C).
+- **Demo record before real money** (`min_demo_trades` 20, min 10): real-money orders need that many closed
+  paper/practice trades of the same strategy+pair, average R > 0 and ≥ half the Lab's unseen-data expectancy.
+- Not done (owner to decide): an always-on worker for M5/M15 strategies (free Vercel cron = 5 min, H1 only).

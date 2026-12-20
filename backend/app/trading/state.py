@@ -41,7 +41,81 @@ def limits(rs: RiskSettings) -> Limits:
                   float(rs.min_reward_risk), float(rs.min_stop_pips), float(rs.max_leverage),
                   rs.block_when_calendar_unknown, tuple(rs.allowed_sessions or ()),
                   tuple(rs.enabled_instruments or ()), float(rs.max_total_risk_pct), float(rs.max_correlated_risk_pct),
-                  float(rs.max_slippage_stop_pct), float(rs.min_stop_atr), tuple(rs.disabled_strategies or ()))
+                  float(rs.max_slippage_stop_pct), float(rs.min_stop_atr), tuple(rs.disabled_strategies or ()),
+                  float(rs.weekend_cutoff_hours))
+
+
+def management(rs: RiskSettings):
+    from app.trading.manage import Manage
+    return Manage(float(rs.be_at_r), float(rs.trail_atr), float(rs.partial_at_r), float(rs.partial_pct))
+
+
+def hours_to_weekend(now: datetime) -> float:
+    """Hours until the coming Friday 17:00 New York (the Forex week's close). Negative/huge outside the week."""
+    ny = now.astimezone(NY)
+    days = (4 - ny.weekday()) % 7
+    close = (ny + timedelta(days=days)).replace(hour=17, minute=0, second=0, microsecond=0)
+    if close <= ny:
+        close += timedelta(days=7)
+    return (close - ny).total_seconds() / 3600
+
+
+def _streak(rows) -> tuple[int, datetime | None]:
+    """Losses in a row, newest first (a trade that lost money; break-even scratches are not losses)."""
+    n, last = 0, None
+    for p in rows:
+        if float(p.pnl_usd or 0) < 0:
+            n += 1
+            last = last or p.closed_at
+        else:
+            break
+    return n, last
+
+
+def streak_pauses(db: Session, broker: str, rs: RiskSettings, now: datetime) -> tuple[str | None, tuple]:
+    """After `max_losing_streak` losses in a row, no new trades for `streak_pause_hours` from the last loss:
+    for the whole account, and separately for any one strategy on its own streak."""
+    n_max, hours = int(rs.max_losing_streak or 0), int(rs.streak_pause_hours or 0)
+    if n_max <= 0 or hours <= 0:
+        return None, ()
+    rows = db.scalars(select(Position).where(Position.status == "closed", Position.broker == broker)
+                      .order_by(Position.closed_at.desc()).limit(200)).all()
+
+    def msg(n, last, who):
+        until = last + timedelta(hours=hours)
+        if n >= n_max and now < until:
+            return (f"{who} lost {n} trades in a row; paused until {until.astimezone(timezone.utc):%a %d %b %H:%M} UTC "
+                    f"to cool down. Review the strategy before then.")
+        return None
+    n, last = _streak(rows)
+    acct = msg(n, last, "The account") if last else None
+    per = []
+    for key in {p.strategy for p in rows}:
+        sn, sl = _streak([p for p in rows if p.strategy == key])
+        m = msg(sn, sl, f"Strategy {key}") if sl else None
+        if m:
+            per.append((key, m))
+    return acct, tuple(sorted(per))
+
+
+def demo_record(db: Session, strategy: str, instrument: str, min_trades: int, lab_expectancy: float | None) -> tuple[bool, str]:
+    """Real money only after enough demo/paper trades of this strategy on this pair, with a positive result
+    that is at least half of what the Lab promised on unseen data."""
+    rows = db.scalars(select(Position).where(Position.status == "closed", Position.strategy == strategy,
+                                             Position.instrument == instrument,
+                                             (Position.broker == "paper") | Position.broker.like("%_practice"))).all()
+    rs_ = [float(p.r) for p in rows if p.r is not None]
+    n = len(rs_)
+    name = instrument.replace("_", "/")
+    if n < min_trades:
+        return False, f"{strategy} on {name} has {n} demo trades; {min_trades} are needed before real money."
+    avg = sum(rs_) / n
+    if avg <= 0:
+        return False, f"Demo result on {name} is {avg:+.2f}R per trade over {n} trades; it must be positive for real money."
+    if lab_expectancy and lab_expectancy > 0 and avg < lab_expectancy / 2:
+        return False, (f"Demo {avg:+.2f}R per trade is less than half the Lab's {lab_expectancy:+.2f}R; "
+                       f"the live edge looks weaker than tested.")
+    return True, f"Demo record: {n} trades, {avg:+.2f}R per trade."
 
 
 def controls(st: SystemState, broker_ok: bool = True, broker_note: str = "") -> Controls:
@@ -124,8 +198,9 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
     snap_peak = float(db.scalar(select(func.max(EquitySnapshot.equity)).where(EquitySnapshot.broker == broker)) or 0)
     start_bal = float(acct.starting_balance) if broker == "paper" else balance
     peak = max(snap_peak, start_bal, equity)
+    pause, per = streak_pauses(db, broker, risk_settings(db), now)
     state = AccountState(balance, equity, peak, r_day + upl, balance - r_day, r_week + upl, balance - r_week, tuple(opens),
-                         round(open_risk, 2))
+                         round(open_risk, 2), pause, per)
     info = {"balance": round(balance, 2), "equity": round(equity, 2), "unrealised": round(upl, 2),
             "realised_today": round(r_day, 2), "today_pnl": round(r_day + upl, 2), "week_pnl": round(r_week + upl, 2),
             "peak_equity": round(peak, 2), "drawdown_pct": round((1 - equity / peak) * 100, 2) if peak else 0.0,
@@ -133,5 +208,6 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
             "exposure_notional": round(sum(o[2] for o in opens), 2), "open_risk_usd": round(open_risk, 2), "open_positions": len(open_pos),
             "starting_balance": start_bal, "prices_missing_for": missing,
             "simulated": broker == "paper", "broker": broker,
-            "margin_available": float(broker_summary.margin_available) if broker_summary else None}
+            "margin_available": float(broker_summary.margin_available) if broker_summary else None,
+            "streak_pause": pause, "strategy_pauses": dict(per)}
     return state, info
