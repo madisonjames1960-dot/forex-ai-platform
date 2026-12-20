@@ -27,6 +27,11 @@ class Limits:
     block_when_calendar_unknown: bool = True
     allowed_sessions: tuple = ("Sydney", "Tokyo (Asian)", "London", "New York")
     enabled_instruments: tuple = ()  # empty = no instrument filter (tests); the app always passes the user's list
+    max_total_risk_pct: float = 2.0       # all open trades' risk to their stops + this trade, as % of equity
+    max_correlated_risk_pct: float = 1.0  # same, but only trades that lean the same way on a shared currency/metal
+    max_slippage_stop_pct: float = 25.0   # price may move at most this % of the stop distance since the signal
+    min_stop_atr: float = 0.5             # stop must be at least this many ATRs away (0 = off)
+    disabled_strategies: tuple = ()       # strategies switched off everywhere
 
 
 @dataclass(frozen=True)
@@ -36,6 +41,8 @@ class Proposal:
     stop: float
     target: float | None
     strategy: str
+    ref_price: float | None = None  # price when the signal was made (signal bar close)
+    atr: float | None = None        # ATR(14) of the signal timeframe, in price units
 
 
 @dataclass(frozen=True)
@@ -66,7 +73,7 @@ class AccountState:
     day_start_equity: float
     week_pnl: float
     week_start_equity: float
-    open_positions: tuple = ()  # (instrument, direction, notional_usd)
+    open_positions: tuple = ()  # (instrument, direction, notional_usd[, risk_to_stop_usd])
     # What the open trades could still lose from here if every one of them hit its stop (USD, >= 0).
     open_risk_usd: float = 0.0
 
@@ -104,6 +111,20 @@ class RiskResult:
         if self.approved:
             return f"Approved: {self.units} units, risking ${self.risk_usd:.2f}."
         return "Rejected: " + "; ".join(c["detail"] for c in self.failed)
+
+
+def legs(instrument: str, direction: int) -> dict:
+    """Which way a trade leans on each currency/metal: buying EUR_USD is long EUR (+1) and short USD (-1)."""
+    base, quote = instrument.split("_")
+    return {base: direction, quote: -direction}
+
+
+def correlated(instrument: str, direction: int, open_positions) -> list:
+    """Open trades that lean the same way as this one on at least one shared currency/metal
+    (e.g. buy EUR_USD and buy GBP_USD are both short USD, so they win or lose together)."""
+    mine = legs(instrument, direction)
+    return [x for x in open_positions
+            if any(mine.get(c) == s for c, s in legs(x[0], x[1]).items())]
 
 
 class NoUsdRate(ValueError):
@@ -153,6 +174,8 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
     add("New trades", ctl.new_trades_enabled, "New trades are switched off." if not ctl.new_trades_enabled else "Allowed.")
     add("Broker", ctl.broker_ok, ctl.broker_note or ("Connected." if ctl.broker_ok else "Broker not reachable."))
 
+    if p.strategy in lim.disabled_strategies:
+        add("Strategy switched on", False, f"Strategy {p.strategy} is switched off.")
     if lim.enabled_instruments:
         on = inst in lim.enabled_instruments
         add("Instrument switched on", on, "Yes." if on else f"{inst.replace('_', '/')} is switched off in your instrument list.")
@@ -200,6 +223,15 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
         stop_dist = (entry - p.stop) * d
         add("Stop side", stop_dist > 0, f"Stop {p.stop} must be {'below' if d == 1 else 'above'} entry {entry}.")
         add("Stop distance", stop_dist >= lim.min_stop_pips * pip, f"Stop is {stop_dist / pip:.1f} pips away (minimum {lim.min_stop_pips}).")
+        if lim.min_stop_atr and p.atr:
+            k = stop_dist / p.atr
+            add("Stop vs volatility", k >= lim.min_stop_atr - 1e-9,
+                f"Stop is {k:.2f}× ATR away (minimum {lim.min_stop_atr}×); tighter stops get hit by normal noise.")
+        if p.ref_price and stop_dist > 0:
+            moved = (entry - p.ref_price) * d  # positive = price ran away from us since the signal
+            pct = moved / stop_dist * 100
+            add("Price moved since signal", pct <= lim.max_slippage_stop_pct,
+                f"Entry is {moved / pip:+.1f} pips from the signal price ({pct:.0f}% of the stop; limit {lim.max_slippage_stop_pct:.0f}%).")
         if p.target is None:
             add("Target", False, "No take-profit set.")
         else:
@@ -237,6 +269,15 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
                     f"Room left today ${max(day_room, 0):.2f} after open trades' risk ${acct.open_risk_usd:.2f}; this trade risks ${risk_usd:.2f}.")
                 add("Weekly loss room", risk_usd <= week_room + 1e-9,
                     f"Room left this week ${max(week_room, 0):.2f}; this trade risks ${risk_usd:.2f}.")
+                cap = acct.equity * lim.max_total_risk_pct / 100
+                add("Total open risk", acct.open_risk_usd + risk_usd <= cap + 1e-9,
+                    f"Open trades risk ${acct.open_risk_usd:.2f} + this ${risk_usd:.2f} (limit ${cap:.2f}, {lim.max_total_risk_pct}%).")
+                corr = correlated(inst, d, acct.open_positions)
+                corr_risk = sum((x[3] if len(x) > 3 else 0.0) for x in corr)
+                ccap = acct.equity * lim.max_correlated_risk_pct / 100
+                names = ", ".join(f"{'buy' if x[1] == 1 else 'sell'} {x[0].replace('_', '/')}" for x in corr) or "none"
+                add("Correlated risk", corr_risk + risk_usd <= ccap + 1e-9,
+                    f"Same-direction trades ({names}) risk ${corr_risk:.2f} + this ${risk_usd:.2f} (limit ${ccap:.2f}, {lim.max_correlated_risk_pct}%).")
                 min_units = max(sp.min_units or 1, 1e-12)
                 if units < min_units:
                     add("Size", False, f"Too small: your {lim.risk_per_trade_pct}% risk (${budget:.2f}) allows {units:g} units, but the "

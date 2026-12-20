@@ -208,6 +208,26 @@ def test_mode_and_risk_settings_guards(client, auth, db, fake):
     assert any(a["action"] == "risk.settings_changed" for a in audit)
 
 
+def test_phase_b_risk_settings_and_strategy_switch(client, auth, db, fake):
+    s = client.get("/api/risk/settings", headers=auth).json()["settings"]
+    assert s["max_total_risk_pct"] == 2.0 and s["max_correlated_risk_pct"] == 1.0 and s["min_stop_atr"] == 0.5
+    base = {k: v for k, v in s.items() if k not in ("updated_at", "updated_by")}
+    # correlated cap below risk per trade would block every trade; total below correlated makes no sense
+    assert client.put("/api/risk/settings", headers=auth, json=base | {"max_correlated_risk_pct": 0.2}).status_code == 422
+    assert client.put("/api/risk/settings", headers=auth, json=base | {"max_total_risk_pct": 0.8}).status_code == 422
+    r = client.put("/api/risk/settings", headers=auth, json=base | {"min_stop_atr": 0.2, "max_total_risk_pct": 1.5})
+    assert r.status_code == 200 and r.json()["loosened"] == ["min_stop_atr"]
+    # an older page that doesn't send the new fields keeps the saved values
+    old = {k: v for k, v in base.items() if k not in ("max_total_risk_pct", "max_correlated_risk_pct",
+                                                       "max_slippage_stop_pct", "min_stop_atr", "disabled_strategies")}
+    assert client.put("/api/risk/settings", headers=auth, json=old).json()["settings"]["max_total_risk_pct"] == 1.5
+    r = client.put("/api/risk/strategy-switch", headers=auth, json={"strategy": "trend_pullback", "enabled": False})
+    assert r.json()["disabled_strategies"] == ["trend_pullback"]
+    assert st.limits(st.risk_settings(db)).disabled_strategies == ("trend_pullback",)
+    r = client.put("/api/risk/strategy-switch", headers=auth, json={"strategy": "trend_pullback", "enabled": True})
+    assert r.json()["disabled_strategies"] == []
+
+
 def test_trading_day_boundaries():
     # 16:59 New York on Wed -> day started Tue 17:00 NY; 17:01 -> started Wed 17:00 NY (EST = UTC-5)
     assert st.day_start(datetime(2026, 12, 16, 21, 59, tzinfo=timezone.utc)) == datetime(2026, 12, 15, 22, 0, tzinfo=timezone.utc)

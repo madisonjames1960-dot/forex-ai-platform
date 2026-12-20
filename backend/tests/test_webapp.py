@@ -131,7 +131,7 @@ def test_watchlist_and_risk_usage(client, auth, db, fake):
     assert len(w) == 7 and len(w[0]["spark"]) == 48 and w[0]["change_pct"] is not None
     r = client.get("/api/risk/usage", headers=auth).json()
     names = [m["name"] for m in r["meters"]]
-    assert names == ["Daily loss", "Weekly loss", "Drawdown", "Open positions"] and r["meters"][0]["pct"] == 0.0
+    assert names == ["Daily loss", "Weekly loss", "Drawdown", "Open positions", "Open risk to stops"] and r["meters"][0]["pct"] == 0.0
     start_paper(client, auth, db)
     run_cycle(db, NOW)
     r = client.get("/api/risk/usage", headers=auth).json()

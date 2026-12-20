@@ -224,7 +224,8 @@ export function oddsText(o: TestedOdds | null | undefined): string {
 }
 export type RiskSettingsT = { risk_per_trade_pct: number; max_daily_loss_pct: number; max_weekly_loss_pct: number; max_drawdown_pct: number;
   max_open_positions: number; max_positions_per_currency: number; min_reward_risk: number; min_stop_pips: number; max_leverage: number;
-  block_when_calendar_unknown: boolean; allowed_sessions: string[]; updated_at?: string | null; updated_by?: string | null };
+  block_when_calendar_unknown: boolean; allowed_sessions: string[]; max_total_risk_pct: number; max_correlated_risk_pct: number;
+  max_slippage_stop_pct: number; min_stop_atr: number; disabled_strategies?: string[]; updated_at?: string | null; updated_by?: string | null };
 export type GroupUsd = Record<string, { trades: number; win_rate: number; expectancy_r: number; net_usd: number }>;
 export type Analytics = { metrics: { trades: number; win_rate?: number; profit_factor?: number | null; expectancy_r?: number; net_usd?: number;
   avg_win_usd?: number | null; avg_loss_usd?: number | null; max_consecutive_losses?: number; total_costs_usd?: number;

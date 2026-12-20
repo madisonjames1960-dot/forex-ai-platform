@@ -124,3 +124,55 @@ def test_fractional_lot_steps_and_unavailable_instrument():
     assert r.approved and r.units == 5 or r.units == 5.0
     r = evaluate(p, Q(1999.8, 2000.0, False, True), ACCT, LIM, CTL, MKT, Spec(available=False, note="Not offered."))
     assert not r.approved and any(c["name"] == "Instrument" for c in r.failed)
+
+
+# ---------------- Phase B rules ----------------
+# a wider daily limit so the "loss room" check (which also counts open trades' risk) doesn't hide the rule under test
+LIM3 = replace(LIM, max_daily_loss_pct=3.0)
+
+def test_total_open_risk_cap():
+    # $160 already at risk to stops; this trade wants $50; cap 2% = $200 -> rejected, never shrunk to fit silently
+    acct = replace(ACCT, open_risk_usd=160.0, open_positions=(("USD_JPY", 1, 1000, 160.0),))
+    r = evaluate(BUY, Q, acct, LIM3, CTL, MKT)
+    assert "Total open risk" in failed(r)
+    assert evaluate(BUY, Q, replace(acct, open_risk_usd=140.0), LIM3, CTL, MKT).approved
+
+
+def test_correlated_risk_counts_only_same_direction_on_shared_currency():
+    # buy GBP_USD = short USD, same as buy EUR_USD -> correlated; $60 + $50 > 1% ($100)
+    same = replace(ACCT, open_risk_usd=60.0, open_positions=(("GBP_USD", 1, 1000, 60.0),))
+    r = evaluate(BUY, Q, same, LIM3, CTL, MKT)
+    assert "Correlated risk" in failed(r) and "buy GBP/USD" in r.summary()
+    # sell GBP_USD is long USD: it offsets, so it is not counted
+    opposite = replace(same, open_positions=(("GBP_USD", -1, 1000, 60.0),))
+    assert evaluate(BUY, Q, opposite, LIM3, CTL, MKT).approved
+    # buy USD_JPY is long USD: not correlated with buy EUR_USD either
+    other = replace(same, open_positions=(("USD_JPY", 1, 1000, 60.0),))
+    assert evaluate(BUY, Q, other, LIM3, CTL, MKT).approved
+
+
+def test_gold_and_usd_pairs_correlate_through_usd():
+    from app.risk.engine import correlated
+    assert correlated("EUR_USD", 1, (("XAU_USD", 1, 1, 10.0),))      # both short USD
+    assert not correlated("EUR_USD", 1, (("XAU_USD", -1, 1, 10.0),))
+
+
+def test_price_moved_since_signal():
+    # signal at 1.09950, entry 1.10010 = 6 pips against a 20-pip stop -> 30% > 25%
+    r = evaluate(replace(BUY, ref_price=1.09950), Q, ACCT, LIM, CTL, MKT)
+    assert "Price moved since signal" in failed(r)
+    assert evaluate(replace(BUY, ref_price=1.09990), Q, ACCT, LIM, CTL, MKT).approved   # 2 pips = 10%
+    assert evaluate(replace(BUY, ref_price=1.10100), Q, ACCT, LIM, CTL, MKT).approved   # moved in our favour
+
+
+def test_stop_must_respect_atr():
+    # 20-pip stop with ATR 50 pips = 0.4 ATR < 0.5
+    r = evaluate(replace(BUY, atr=0.0050), Q, ACCT, LIM, CTL, MKT)
+    assert "Stop vs volatility" in failed(r)
+    assert evaluate(replace(BUY, atr=0.0020), Q, ACCT, LIM, CTL, MKT).approved
+    assert evaluate(replace(BUY, atr=0.0050), Q, ACCT, replace(LIM, min_stop_atr=0), CTL, MKT).approved  # 0 = off
+
+
+def test_strategy_switch():
+    r = evaluate(BUY, Q, ACCT, replace(LIM, disabled_strategies=("test",)), CTL, MKT)
+    assert "Strategy switched on" in failed(r)

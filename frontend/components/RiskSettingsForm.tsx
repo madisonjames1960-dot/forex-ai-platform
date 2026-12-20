@@ -17,7 +17,12 @@ const FIELDS: [keyof RiskSettingsT, string, string, number][] = [
   ["min_reward_risk", "Minimum reward:risk", "target vs stop", 0.1],
   ["min_stop_pips", "Minimum stop", "pips", 1],
   ["max_leverage", "Max leverage", ":1", 1],
+  ["max_total_risk_pct", "Total open risk", "% — all open trades to their stops", 0.1],
+  ["max_correlated_risk_pct", "Correlated risk", "% — trades leaning the same way on a currency", 0.1],
+  ["max_slippage_stop_pct", "Max price move since signal", "% of the stop distance", 5],
+  ["min_stop_atr", "Minimum stop vs volatility", "× ATR (0 = off)", 0.1],
 ];
+const DOWN = new Set(["min_reward_risk", "min_stop_pips", "min_stop_atr"]);
 
 export default function RiskSettingsForm() {
   const r = usePolling(() => api<Resp>("/api/risk/settings"), 3600000, "", "risk-settings");
@@ -33,7 +38,7 @@ export default function RiskSettingsForm() {
   if (!r.data || !form) return <Skeleton className="h-64" />;
   const saved = r.data.settings;
   const looser = FIELDS.filter(([k]) => {
-    const down = k === "min_reward_risk" || k === "min_stop_pips";
+    const down = DOWN.has(k as string);
     return down ? (form[k] as number) < (saved[k] as number) : (form[k] as number) > (saved[k] as number);
   }).map(([, label]) => label);
   if (saved.block_when_calendar_unknown && !form.block_when_calendar_unknown) looser.push("News block when calendar unknown");
@@ -46,6 +51,7 @@ export default function RiskSettingsForm() {
       const body = { ...form };
       delete body.updated_at;
       delete body.updated_by;
+      delete body.disabled_strategies;
       const out = await api<{ settings: RiskSettingsT }>("/api/risk/settings", { method: "PUT", body: JSON.stringify(body) });
       setForm(out.settings);
       r.refresh();
@@ -98,7 +104,44 @@ export default function RiskSettingsForm() {
         <Button onClick={save} disabled={busy}>{busy ? "Saving..." : "Save risk settings"}</Button>
         {saved.updated_by && <span className="text-xs text-muted">Last changed by {saved.updated_by}{saved.updated_at ? ` on ${new Date(saved.updated_at).toLocaleString()}` : ""}</span>}
       </div>
+      <StrategySwitches off={saved.disabled_strategies ?? []} onChange={r.refresh} />
       <p className="text-xs text-muted">The risk engine checks every trade against these limits and sizes it itself. Nothing else in the platform, including the AI, can change these values.</p>
+    </div>
+  );
+}
+
+function StrategySwitches({ off, onChange }: { off: string[]; onChange: () => void }) {
+  const el = usePolling(() => api<{ items: { strategy: string; strategy_name: string }[] }>("/api/trading/eligible"), 3600000, "", "eligible");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const names = new Map<string, string>();
+  (el.data?.items ?? []).forEach((x) => names.set(x.strategy, x.strategy_name));
+  off.forEach((k) => { if (!names.has(k)) names.set(k, k); });
+  if (names.size === 0) return null;
+  const flip = async (strategy: string, enabled: boolean) => {
+    setBusy(true);
+    setErr("");
+    try {
+      await api("/api/risk/strategy-switch", { method: "PUT", body: JSON.stringify({ strategy, enabled }) });
+      onChange();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : "Could not change the switch");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <p className="mb-1.5 text-sm">Strategy switches <span className="text-xs text-muted">— off = no new trades from it on any pair (open trades keep their stops)</span></p>
+      <div className="flex flex-wrap gap-2">
+        {[...names.entries()].map(([k, name]) => {
+          const on = !off.includes(k);
+          return <button key={k} type="button" aria-pressed={on} disabled={busy}
+            onClick={() => { if (on || window.confirm(`Switch ${name} back on? This is recorded in the activity log.`)) flip(k, !on); }}
+            className={`rounded-lg border px-3 py-1.5 text-xs ${on ? "border-accent bg-accent/15 text-accent-2" : "border-down/50 text-down line-through"}`}>{name}: {on ? "on" : "off"}</button>;
+        })}
+      </div>
+      {err && <p className="mt-1 text-sm text-down">{err}</p>}
     </div>
   );
 }

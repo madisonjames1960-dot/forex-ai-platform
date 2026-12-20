@@ -475,7 +475,10 @@ RISK_FIELDS = {  # name: (min, max, direction that is LOOSER)
     "max_weekly_loss_pct": (0.5, 10.0, "up"), "max_drawdown_pct": (2.0, 30.0, "up"),
     "max_open_positions": (1, 10, "up"), "max_positions_per_currency": (1, 5, "up"),
     "min_reward_risk": (0.5, 5.0, "down"), "min_stop_pips": (1.0, 100.0, "down"), "max_leverage": (1.0, 30.0, "up"),
+    "max_total_risk_pct": (0.2, 10.0, "up"), "max_correlated_risk_pct": (0.1, 5.0, "up"),
+    "max_slippage_stop_pct": (5.0, 100.0, "up"), "min_stop_atr": (0.0, 3.0, "down"),
 }
+NEW_RISK_FIELDS = ("max_total_risk_pct", "max_correlated_risk_pct", "max_slippage_stop_pct", "min_stop_atr")
 SESSION_NAMES = [s[0] for s in SESSIONS]
 
 
@@ -491,6 +494,11 @@ class RiskIn(BaseModel):
     max_leverage: float
     block_when_calendar_unknown: bool
     allowed_sessions: list[str] = Field(min_length=1)
+    # Phase B limits; left out (older page) = keep the current value
+    max_total_risk_pct: float | None = None
+    max_correlated_risk_pct: float | None = None
+    max_slippage_stop_pct: float | None = None
+    min_stop_atr: float | None = None
 
     @field_validator("allowed_sessions")
     @classmethod
@@ -505,6 +513,7 @@ def _risk_dict(rs) -> dict:
     d = {k: float(getattr(rs, k)) if k not in ("max_open_positions", "max_positions_per_currency") else int(getattr(rs, k))
          for k in RISK_FIELDS}
     return d | {"block_when_calendar_unknown": rs.block_when_calendar_unknown, "allowed_sessions": list(rs.allowed_sessions or []),
+                "disabled_strategies": list(rs.disabled_strategies or []),
                 "updated_at": rs.updated_at.isoformat() if rs.updated_at else None, "updated_by": rs.updated_by}
 
 
@@ -517,6 +526,10 @@ def get_risk(db: Session = Depends(get_db), _: User = Depends(get_current_user))
 @router.put("/api/risk/settings")
 def put_risk(body: RiskIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     data = body.model_dump()
+    rs = st.risk_settings(db)
+    for k in NEW_RISK_FIELDS:
+        if data[k] is None:
+            data[k] = float(getattr(rs, k))
     for k, (lo, hi, _) in RISK_FIELDS.items():
         if not lo <= data[k] <= hi:
             raise HTTPException(422, f"{k} must be between {lo} and {hi}.")
@@ -524,7 +537,10 @@ def put_risk(body: RiskIn, db: Session = Depends(get_db), user: User = Depends(g
         raise HTTPException(422, "Daily loss limit cannot be larger than the weekly limit.")
     if data["risk_per_trade_pct"] > data["max_daily_loss_pct"]:
         raise HTTPException(422, "Risk per trade cannot be larger than the daily loss limit.")
-    rs = st.risk_settings(db)
+    if data["max_correlated_risk_pct"] < data["risk_per_trade_pct"]:
+        raise HTTPException(422, "Correlated risk limit cannot be smaller than the risk per trade (no trade could pass).")
+    if data["max_total_risk_pct"] < data["max_correlated_risk_pct"]:
+        raise HTTPException(422, "Total open risk limit cannot be smaller than the correlated risk limit.")
     before = _risk_dict(rs)
     loosened = [k for k, (_, _, way) in RISK_FIELDS.items()
                 if (way == "up" and data[k] > before[k]) or (way == "down" and data[k] < before[k])]
@@ -539,6 +555,27 @@ def put_risk(body: RiskIn, db: Session = Depends(get_db), user: User = Depends(g
     changes = {k: [before[k], data[k]] for k in data if before.get(k) != data[k]}
     audit(db, user.email, "risk.settings_changed", changes=changes, loosened=loosened)
     return {"settings": _risk_dict(rs), "loosened": loosened}
+
+
+class StrategySwitchIn(BaseModel):
+    strategy: str = Field(min_length=1, max_length=40)
+    enabled: bool
+
+
+@router.put("/api/risk/strategy-switch")
+def strategy_switch(body: StrategySwitchIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Switch one strategy off (or back on) on every pair. Off = the risk engine rejects its new trades;
+    open trades keep their stops and targets."""
+    rs = st.risk_settings(db)
+    off = [x for x in (rs.disabled_strategies or []) if x != body.strategy]
+    if not body.enabled:
+        off.append(body.strategy)
+    rs.disabled_strategies = off
+    rs.updated_by = user.email
+    db.commit()
+    audit(db, user.email, "risk.strategy_switch", strategy=body.strategy, enabled=body.enabled,
+          loosened=["disabled_strategies"] if body.enabled else [])
+    return {"disabled_strategies": off}
 
 
 @router.get("/api/risk/usage")
@@ -566,13 +603,15 @@ def risk_usage(db: Session = Depends(get_db), _: User = Depends(get_current_user
     week_loss = max(0.0, -acct.week_pnl) / acct.week_start_equity * 100 if acct.week_start_equity else 0
     dd = (1 - acct.equity / acct.peak_equity) * 100 if acct.peak_equity else 0
     ccy: dict = {}
-    for inst, _d, _n in acct.open_positions:
+    for inst, *_ in acct.open_positions:
         for c in inst.split("_"):
             ccy[c] = ccy.get(c, 0) + 1
     return {"meters": [meter("Daily loss", day_loss, lim.max_daily_loss_pct, "%"),
                        meter("Weekly loss", week_loss, lim.max_weekly_loss_pct, "%"),
                        meter("Drawdown", max(0.0, dd), lim.max_drawdown_pct, "%"),
-                       meter("Open positions", len(acct.open_positions), lim.max_open_positions, "")],
+                       meter("Open positions", len(acct.open_positions), lim.max_open_positions, ""),
+                       meter("Open risk to stops", acct.open_risk_usd / acct.equity * 100 if acct.equity else 0,
+                             lim.max_total_risk_pct, "%")],
             "currency_exposure": [{"currency": c, "positions": n, "limit": lim.max_positions_per_currency}
                                   for c, n in sorted(ccy.items(), key=lambda kv: -kv[1])],
             "risk_per_trade_pct": lim.risk_per_trade_pct, "account": info}

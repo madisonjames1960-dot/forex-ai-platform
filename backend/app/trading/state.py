@@ -40,7 +40,8 @@ def limits(rs: RiskSettings) -> Limits:
                   float(rs.max_drawdown_pct), rs.max_open_positions, rs.max_positions_per_currency,
                   float(rs.min_reward_risk), float(rs.min_stop_pips), float(rs.max_leverage),
                   rs.block_when_calendar_unknown, tuple(rs.allowed_sessions or ()),
-                  tuple(rs.enabled_instruments or ()))
+                  tuple(rs.enabled_instruments or ()), float(rs.max_total_risk_pct), float(rs.max_correlated_risk_pct),
+                  float(rs.max_slippage_stop_pct), float(rs.min_stop_atr), tuple(rs.disabled_strategies or ()))
 
 
 def controls(st: SystemState, broker_ok: bool = True, broker_note: str = "") -> Controls:
@@ -100,14 +101,15 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
     opens = []
     open_risk = 0.0
     for p in open_pos:
-        open_risk += risk_to_stop(p, quotes)
+        r = risk_to_stop(p, quotes)
+        open_risk += r
         u = unrealised(p, quotes)
         if u is None:
             missing.append(p.instrument)
         else:
             upl += u
         price = quotes.get(p.instrument, {}).get("mid", float(p.entry_price))
-        opens.append((p.instrument, p.direction, notional_usd(p.instrument, p.units, price)))
+        opens.append((p.instrument, p.direction, notional_usd(p.instrument, p.units, price), r))
     if broker_summary:  # the broker's numbers are the truth
         upl, missing = float(broker_summary.unrealized), []
         equity = float(broker_summary.nav)

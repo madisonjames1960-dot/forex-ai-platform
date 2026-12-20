@@ -200,6 +200,11 @@ class RiskSettings(Owned, Base):
                                                                              "USD_CAD", "USD_CHF", "NZD_USD"],
                                                       server_default='["EUR_USD","GBP_USD","USD_JPY","AUD_USD","USD_CAD","USD_CHF","NZD_USD"]')
     allowed_sessions: Mapped[list] = mapped_column(JSON, default=lambda: ["Sydney", "Tokyo (Asian)", "London", "New York"])
+    max_total_risk_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=2.0, server_default="2.0")
+    max_correlated_risk_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=1.0, server_default="1.0")
+    max_slippage_stop_pct: Mapped[float] = mapped_column(Numeric(6, 2), default=25.0, server_default="25.0")
+    min_stop_atr: Mapped[float] = mapped_column(Numeric(6, 2), default=0.5, server_default="0.5")
+    disabled_strategies: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 

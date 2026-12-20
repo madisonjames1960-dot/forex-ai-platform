@@ -275,7 +275,10 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         ev = calendar.event_risk(db, dep.instrument.split("_"), now)
         mkt = MarketState(sess["market_open"], frozenset(s["name"] for s in sess["sessions"] if s["active"]),
                           ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]))
-        prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy)
+        from app.analysis.indicators import atr as _atr
+        a = _atr(df, 14).iloc[-1]
+        prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy,
+                        float(df["close"].iloc[-1]), float(a) if a == a and a > 0 else None)
         from app.market_data.specs import spec_for
         result = evaluate(prop, quote, acct_state, lim, st.controls(st.system_state(db), broker_ok, broker_note), mkt,
                           spec_for(db, dep.instrument))

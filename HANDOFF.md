@@ -285,3 +285,16 @@ verified), phases A→F in order, M1/M5 analysis on demand only (free Vercel, 5-
   fails it falls back to the 7 majors.
 - NOT verified against real OANDA/MetaApi/cTrader yet (sandbox has no access): first check Settings →
   Instruments → Refresh shows gold etc. as offered.
+
+### Phase B — DONE (302 pytest pass; next build clean)
+Risk engine (`app/risk/engine.py`, all pure, AI can't change them), new Settings fields (migration b2c3d4e5f6a7):
+- **Total open risk** (default 2%): every open trade's risk to its stop + this trade ≤ cap. Meter "Open risk to stops".
+- **Correlated risk** (default 1%): only open trades leaning the same way on a shared currency/metal
+  (buy EUR/USD + buy GBP/USD + buy XAU/USD all = short USD) + this trade ≤ cap. `legs()`/`correlated()`.
+- **Price moved since signal** (default 25% of stop distance): pre-trade slippage guard vs the signal bar close.
+- **Stop vs volatility** (default 0.5× ATR14 of the signal timeframe; 0 = off). Built-in strategies use ≥1×ATR, so
+  only custom recipes with very tight stops are affected.
+- **Strategy switches** `PUT /api/risk/strategy-switch` (`risk_settings.disabled_strategies`): off on every pair; audited.
+- Already existed and kept: emergency stop, close-all, new-trades switch (= autonomous on/off), per-pair deployments.
+- Validation: correlated cap ≥ risk per trade; total cap ≥ correlated cap. Older pages that omit the new fields keep values.
+- AccountState.open_positions tuples now carry a 4th item: risk to stop (USD).
