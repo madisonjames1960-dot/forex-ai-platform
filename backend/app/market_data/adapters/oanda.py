@@ -118,6 +118,10 @@ class OandaAdapter(MarketDataAdapter):
                             spread=spread if spread is not None and spread >= 0 else None))
         return bars
 
+    def get_instruments(self) -> list[dict]:
+        """Everything this OANDA account can trade, with OANDA's own specs."""
+        return self._get(f"/v3/accounts/{self.account_id}/instruments").get("instruments", [])
+
     def test_connection(self) -> dict:
         data = self._get(f"/v3/accounts/{self.account_id}/summary")
         acc = data.get("account", {})

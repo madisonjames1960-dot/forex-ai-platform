@@ -257,3 +257,31 @@ Owner asked: other people can sign up, and demo and real accounts work.
 - Owner to do: METAAPI_TOKEN (metaapi.cloud, 7-day trial then about $30 a month per account) and
   CTRADER_CLIENT_ID / CTRADER_CLIENT_SECRET (openapi.ctrader.com app, redirect URI https://forexai.site/settings)
   on forex-ai-api, then redeploy.
+
+## Pro upgrade (Dec 20 2026) — brief: "MASTER DEVELOPMENT PROMPT: UPGRADE FOREX AI …"
+Audit + plan: `docs/UPGRADE_AUDIT_AND_PLAN.md`. Owner's choices: Exness via the **official Exness Trader API**
+(exness-api.com; keys in the Exness Personal Area; Ed25519-signed requests; only "Exness trading accounts", fully
+verified), phases A→F in order, M1/M5 analysis on demand only (free Vercel, 5-min cron).
+
+### Phase A — DONE (295 pytest pass; next build + eslint clean; browser-checked desktop + phone)
+- **Change password in Settings** (`POST /api/auth/change-password`): current password + new + confirm, policy
+  (10+ chars, not repetitive, not the email name, not common), 5 wrong tries / 15 min → 429, all other devices
+  signed out (session_version), this device gets a fresh token, audited. Forgot-password email flow unchanged.
+- **Instrument catalogue** `app/market_data/instruments.py`: 7 majors, 16 minors, 6 exotics (SGD, HKD, SEK, NOK,
+  ZAR, MXN), XAU_USD, XAG_USD, BTC_USD (broker_dependent: only when the broker lists it). No meme coins.
+  Spread tables (risk + Lab) now come from it (majors' numbers unchanged). Timeframes M1, M5, M15, M30, H1, H4, D, W.
+- **Broker discovery with real specs** `app/market_data/specs.py`, table `broker_instruments` (migration
+  a1f2c3d4e5f6): OANDA `/instruments` (server data account `server:oanda` + users' OANDA accounts), MetaTrader via
+  MetaApi symbol specification (lots → units), cTrader symbol details (1/100-unit volumes). Refreshed daily or via
+  Settings → Instruments → Refresh. `spec_for()` picks the active account's specs.
+- **Per-user instrument list** `risk_settings.enabled_instruments` (default majors), `GET/PUT /api/market/catalogue`,
+  `POST /api/market/catalogue/refresh`. Screens (watchlist, scan, conditions, briefing, Lab, assistant overview)
+  use the user's list ∩ what the data account prices. New risk check "Instrument switched on".
+- **Sizing from specs**: risk engine `Spec(min_units, unit_step, max_units, available)`; always rounds DOWN;
+  rejects when the broker minimum is above the risk budget (never raises risk). Crosses valued with a live
+  conversion rate (`app/market_data/rates.py`, filled by every price read); **no rate → trade blocked, not
+  guessed** (old code was wrong for crosses). Lab crosses use today's rate (approximation).
+- Prices: the platform asks OANDA which catalogue instruments its account offers and prices those; if anything
+  fails it falls back to the 7 majors.
+- NOT verified against real OANDA/MetaApi/cTrader yet (sandbox has no access): first check Settings →
+  Instruments → Refresh shows gold etc. as offered.

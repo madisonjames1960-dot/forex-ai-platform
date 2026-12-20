@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.db.models import Candle, DataQualityEvent
 from app.market_data.adapters.oanda import OandaAdapter
 from app.market_data.base import MarketDataAdapter, ProviderNotConfigured
+from app.market_data import rates
 from app.market_data.instruments import MAJORS, TIMEFRAMES, display_name, pip_size
 from app.market_data.validation import quote_status, validate_bars
 
@@ -50,6 +51,27 @@ _quote_cache = _QuoteCache()
 def clear_quote_cache() -> None:
     with _quote_cache.lock:
         _quote_cache.fetched_at, _quote_cache.data = 0.0, None
+    _instr["list"], _instr["at"] = None, 0.0
+    rates.clear()
+
+
+_instr = {"list": None, "at": 0.0}
+
+
+def priced_instruments() -> list[str]:
+    """Catalogue instruments the platform's data account offers (re-read hourly); majors until known."""
+    if _instr["list"] is None or time.monotonic() - _instr["at"] > 3600:
+        from sqlalchemy.orm import Session as _S
+
+        from app.db.session import get_engine
+        from app.market_data.specs import server_instruments
+        try:
+            with _S(get_engine(), expire_on_commit=False) as db:
+                _instr["list"] = server_instruments(db)
+        except Exception:
+            _instr["list"] = list(MAJORS)
+        _instr["at"] = time.monotonic()
+    return _instr["list"]
 
 
 def get_prices() -> dict:
@@ -58,8 +80,15 @@ def get_prices() -> dict:
         if _quote_cache.data is not None and time.monotonic() - _quote_cache.fetched_at < s.price_cache_seconds:
             quotes = _quote_cache.data
         else:
-            quotes = get_adapter().get_quotes(MAJORS)
+            wanted = priced_instruments()
+            try:
+                quotes = get_adapter().get_quotes(wanted)
+            except Exception:
+                if wanted == list(MAJORS):
+                    raise
+                quotes = get_adapter().get_quotes(MAJORS)  # never lose the majors because of an extra instrument
             _quote_cache.data, _quote_cache.fetched_at = quotes, time.monotonic()
+            rates.update(quotes)
     now = datetime.now(timezone.utc)
     rows = []
     for q in quotes:
@@ -69,6 +98,7 @@ def get_prices() -> dict:
             "bid": q.bid, "ask": q.ask, "mid": round((q.bid + q.ask) / 2, 6),
             "spread_pips": round((q.ask - q.bid) / pip_size(q.instrument), 1),
             "time": q.time.isoformat(), "tradeable": q.tradeable, **st,
+            "quote_usd": rates.quote_usd(q.instrument.split("_")[1]) if q.instrument.split("_")[1] != "USD" else 1.0,
         })
     missing = [i for i in MAJORS if i not in {r["instrument"] for r in rows}]
     return {"source": get_adapter().name, "server_time": now.isoformat(), "prices": rows, "missing": missing}

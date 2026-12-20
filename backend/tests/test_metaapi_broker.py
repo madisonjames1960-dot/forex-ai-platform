@@ -244,8 +244,10 @@ def test_too_small_for_one_lot_step_sends_nothing(client, auth, db, fake, meta):
     import unittest.mock as um
     with um.patch.object(mb.MetaApiBroker, "spec", big_min):
         run_cycle(db, NOW)
-    assert meta.orders == [] and decisions(db)[-1].outcome == "broker_rejected"
-    assert "smallest trade size" in decisions(db)[-1].reason
+    # Pro upgrade A: the risk engine knows the broker's minimum (from the symbol spec) and rejects the
+    # trade before anything is sent, instead of the broker layer skipping it afterwards.
+    assert meta.orders == [] and decisions(db)[-1].outcome in ("rejected", "broker_rejected")
+    assert "minimum" in decisions(db)[-1].reason or "smallest trade size" in decisions(db)[-1].reason
 
 
 def test_manual_close_and_broker_side_stop(client, auth, db, fake, meta):

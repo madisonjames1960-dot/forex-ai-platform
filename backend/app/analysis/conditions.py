@@ -7,8 +7,9 @@ from datetime import datetime
 from app.market_data.sessions import session_status
 
 # Typical OANDA practice spreads are well under these; above them, trading costs are too high.
-MAX_SPREAD_PIPS = {"EUR_USD": 2.0, "USD_JPY": 2.0, "GBP_USD": 2.5, "AUD_USD": 2.5,
-                   "USD_CAD": 3.0, "USD_CHF": 3.0, "NZD_USD": 3.0}
+from app.market_data.instruments import CATALOGUE as _CAT
+
+MAX_SPREAD_PIPS = {k: v.max_spread_pips for k, v in _CAT.items()}  # default limits; see instruments.py
 ASIA_FRIENDLY = ("JPY", "AUD", "NZD")
 
 

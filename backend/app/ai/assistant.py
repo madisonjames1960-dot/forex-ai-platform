@@ -16,7 +16,7 @@ from app.ai import llm
 from app.intel.style import MENTOR_STYLE
 from app.core.audit import audit
 from app.db.models import BacktestRun, ChatMessage, Decision, Position
-from app.market_data.instruments import MAJORS
+from app.market_data.instruments import ALL as MAJORS  # every catalogue instrument
 from app.strategies import registry
 from app.trading import state as st
 
@@ -148,9 +148,10 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
                                                               for c in scanner.scan(inst, a)],
                     "note": "setup ideas are untested; they are not trade signals"}
         if name == "get_market_overview":
+            from app.market_data.watch import enabled as _enabled
             from app.analysis.service import analyse_instrument
             return {"pairs": [{"instrument": i, "summary": (a := analyse_instrument(db, i))["summary"],
-                               "alignment": a["alignment"]} for i in MAJORS]}
+                               "alignment": a["alignment"]} for i in _enabled(db)]}
         if name == "get_calendar":
             from app.calendar import service as cal
             d = max(1, min(int(args.get("days", 2)), 7))

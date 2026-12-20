@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { fmtR, JobProgress, num, VerdictBadge } from "@/components/lab";
 import { LearnFromVideo } from "@/components/learn-video";
 import { Button, Card, ErrorNote, Skeleton } from "@/components/ui";
@@ -8,7 +8,7 @@ import { api, ApiError, Coverage, Job, StrategyInfo } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { useJobDriver } from "@/lib/useJobDriver";
 
-const PAIRS = ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD", "USD_CAD", "USD_CHF", "NZD_USD"];
+const MAJORS = ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD", "USD_CAD", "USD_CHF", "NZD_USD"];
 const YEARS = [1, 2, 3, 5];
 
 function Toggle({ on, label, onClick }: { on: boolean; label: string; onClick: () => void }) {
@@ -40,9 +40,15 @@ export default function LabPage() {
   const lastBacktest = jobs.data?.jobs.find((j) => j.kind === "backtest" && j.status === "done");
   const result = usePolling(() => (lastBacktest ? api<Job>(`/api/lab/jobs/${lastBacktest.id}`) : Promise.resolve(null)), 600000, String(lastBacktest?.id ?? "none"));
 
-  const [syncPairs, setSyncPairs] = useState<string[]>(PAIRS);
+  const [PAIRS, setPAIRS] = useState<string[]>(MAJORS); // your instruments (Settings -> Instruments)
+  const [syncPairs, setSyncPairs] = useState<string[]>(MAJORS);
   const [syncYears, setSyncYears] = useState(5);
-  const [btPairs, setBtPairs] = useState<string[]>(PAIRS);
+  const [btPairs, setBtPairs] = useState<string[]>(MAJORS);
+  useEffect(() => {
+    api<{ instruments: { instrument: string }[] }>("/api/market/instruments")
+      .then((r) => { const l = r.instruments.map((x) => x.instrument); if (l.length) { setPAIRS(l); setSyncPairs(l); setBtPairs(l); } })
+      .catch(() => {});
+  }, []);
   const [btStrats, setBtStrats] = useState<string[] | null>(null);
   const [btYears, setBtYears] = useState(5);
   const [risk, setRisk] = useState(0.5);

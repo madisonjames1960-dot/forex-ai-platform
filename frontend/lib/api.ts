@@ -111,6 +111,8 @@ export type CandlesResponse = { instrument: string; granularity: string; source:
   warning: string | null; candles: CandleBar[]; quality: Quality | null };
 
 export function decimals(instrument: string) {
+  if (instrument === "XAU_USD" || instrument === "BTC_USD") return 2;
+  if (instrument === "XAG_USD") return 4;
   return instrument.endsWith("JPY") ? 3 : 5;
 }
 

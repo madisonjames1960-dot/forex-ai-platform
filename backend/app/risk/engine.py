@@ -6,6 +6,7 @@ the live bid/ask and computes the position size itself; it never trusts sizes or
 
 Every check is run and reported (pass/fail with detail), so a rejection always says exactly why.
 """
+import math
 from dataclasses import dataclass, field
 
 from app.analysis.conditions import MAX_SPREAD_PIPS
@@ -25,6 +26,7 @@ class Limits:
     max_leverage: float = 10.0
     block_when_calendar_unknown: bool = True
     allowed_sessions: tuple = ("Sydney", "Tokyo (Asian)", "London", "New York")
+    enabled_instruments: tuple = ()  # empty = no instrument filter (tests); the app always passes the user's list
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,17 @@ class Quote:
     ask: float
     stale: bool
     tradeable: bool
+    quote_usd: float | None = None  # USD per 1 unit of the quote currency (needed for crosses like EUR_GBP)
+
+
+@dataclass(frozen=True)
+class Spec:
+    """What the broker allows for this instrument, in units of the base currency/metal."""
+    min_units: float = 1
+    unit_step: float = 1
+    max_units: float | None = None
+    available: bool = True
+    note: str = ""
 
 
 @dataclass(frozen=True)
@@ -93,15 +106,39 @@ class RiskResult:
         return "Rejected: " + "; ".join(c["detail"] for c in self.failed)
 
 
-def usd(instrument: str, quote_amount: float, price: float) -> float:
-    return quote_amount if instrument.endswith("_USD") else quote_amount / price
+class NoUsdRate(ValueError):
+    """A pair without USD (e.g. EUR_GBP) can't be valued because no fresh conversion price is known."""
 
 
-def notional_usd(instrument: str, units: int, price: float) -> float:
-    return units * price if instrument.endswith("_USD") else float(units)
+def _quote_rate(instrument: str, price: float, rate: float | None) -> float:
+    q = instrument.split("_")[1]
+    if q == "USD":
+        return 1.0
+    if instrument.startswith("USD_"):
+        return 1.0 / price
+    if rate:
+        return rate
+    from app.market_data import rates
+    r = rates.quote_usd(q)
+    if r is None:
+        raise NoUsdRate(f"No fresh {q}/USD price to value {instrument.replace('_', '/')} in dollars.")
+    return r
 
 
-def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl: Controls, mkt: MarketState) -> RiskResult:
+def usd(instrument: str, quote_amount: float, price: float, rate: float | None = None) -> float:
+    """An amount in the instrument's quote currency, in US dollars. `rate` = USD per 1 quote-currency unit."""
+    return quote_amount * _quote_rate(instrument, price, rate)
+
+
+def notional_usd(instrument: str, units: float, price: float, rate: float | None = None) -> float:
+    """Value of `units` of the base currency/metal in US dollars."""
+    if instrument.startswith("USD_"):
+        return float(units)
+    return units * price * _quote_rate(instrument, price, rate)
+
+
+def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl: Controls, mkt: MarketState,
+             spec: Spec | None = None) -> RiskResult:
     checks = []
 
     def add(name, passed, detail):
@@ -115,6 +152,10 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
     add("Mode", ctl.mode in ("paper", "live"), f"Mode is {ctl.mode.replace('_', ' ')}; orders are not allowed." if ctl.mode not in ("paper", "live") else f"{ctl.mode} mode.")
     add("New trades", ctl.new_trades_enabled, "New trades are switched off." if not ctl.new_trades_enabled else "Allowed.")
     add("Broker", ctl.broker_ok, ctl.broker_note or ("Connected." if ctl.broker_ok else "Broker not reachable."))
+
+    if lim.enabled_instruments:
+        on = inst in lim.enabled_instruments
+        add("Instrument switched on", on, "Yes." if on else f"{inst.replace('_', '/')} is switched off in your instrument list.")
 
     # --- market and data ---
     add("Market hours", mkt.market_open, "Market is closed." if not mkt.market_open else "Open.")
@@ -165,28 +206,52 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
             reward = (p.target - entry) * d
             rr = reward / stop_dist if stop_dist > 0 else 0
             add("Reward:risk", reward > 0 and rr >= lim.min_reward_risk, f"Reward:risk {rr:.2f} (minimum {lim.min_reward_risk}).")
+        if spec is not None and not spec.available:
+            add("Instrument", False, spec.note or "Your broker does not offer this instrument.")
         if stop_dist > 0:
             budget = acct.equity * lim.risk_per_trade_pct / 100
-            per_unit = usd(inst, stop_dist, p.stop)
-            units = int(budget / per_unit)
-            used = sum(x[2] for x in acct.open_positions)
-            free = acct.equity * lim.max_leverage - used
-            price_usd = entry if inst.endswith("_USD") else 1.0
-            if notional_usd(inst, units, entry) > free:
-                units = max(0, int(free / price_usd))
-            risk_usd = units * per_unit
-            # Loss room: today's (and this week's) result, plus what the open trades could still lose at their
-            # stops, plus this trade's risk, must stay inside the limits. So even if every stop is hit, the
-            # limit holds (only a price jump past a stop can break it).
-            day_room = day_limit + acct.day_pnl - acct.open_risk_usd
-            week_room = week_limit + acct.week_pnl - acct.open_risk_usd
-            add("Daily loss room", risk_usd <= day_room + 1e-9,
-                f"Room left today ${max(day_room, 0):.2f} after open trades' risk ${acct.open_risk_usd:.2f}; this trade risks ${risk_usd:.2f}.")
-            add("Weekly loss room", risk_usd <= week_room + 1e-9,
-                f"Room left this week ${max(week_room, 0):.2f}; this trade risks ${risk_usd:.2f}.")
-            add("Size", units >= 1, f"{units} units, risking ${risk_usd:.2f} ({lim.risk_per_trade_pct}% limit ${budget:.2f}).")
-            add("Margin", units >= 1 and notional_usd(inst, units, entry) <= free + 1e-6,
-                f"Notional ${notional_usd(inst, units, entry):,.0f}; free at {lim.max_leverage}:1 is ${max(free, 0):,.0f}.")
+            sp = spec or Spec()
+            try:
+                per_unit = usd(inst, stop_dist, p.stop, q.quote_usd)          # USD lost per unit if the stop is hit
+                unit_value = notional_usd(inst, 1, entry, q.quote_usd)        # USD value of one unit
+            except NoUsdRate as e:
+                add("USD value", False, f"{e} Trade blocked rather than guessed.")
+                per_unit = unit_value = None
+            if per_unit:
+                step = sp.unit_step or 1
+                units = math.floor(budget / per_unit / step + 1e-9) * step   # always round DOWN: never more risk
+                used = sum(x[2] for x in acct.open_positions)
+                free = acct.equity * lim.max_leverage - used
+                if units * unit_value > free:
+                    units = max(0, math.floor(free / unit_value / step + 1e-9) * step)
+                if sp.max_units:
+                    units = min(units, sp.max_units)
+                units = _clean(units)
+                risk_usd = units * per_unit
+                # Loss room: today's (and this week's) result, plus what the open trades could still lose at their
+                # stops, plus this trade's risk, must stay inside the limits. So even if every stop is hit, the
+                # limit holds (only a price jump past a stop can break it).
+                day_room = day_limit + acct.day_pnl - acct.open_risk_usd
+                week_room = week_limit + acct.week_pnl - acct.open_risk_usd
+                add("Daily loss room", risk_usd <= day_room + 1e-9,
+                    f"Room left today ${max(day_room, 0):.2f} after open trades' risk ${acct.open_risk_usd:.2f}; this trade risks ${risk_usd:.2f}.")
+                add("Weekly loss room", risk_usd <= week_room + 1e-9,
+                    f"Room left this week ${max(week_room, 0):.2f}; this trade risks ${risk_usd:.2f}.")
+                min_units = max(sp.min_units or 1, 1e-12)
+                if units < min_units:
+                    add("Size", False, f"Too small: your {lim.risk_per_trade_pct}% risk (${budget:.2f}) allows {units:g} units, but the "
+                                       f"broker's minimum is {min_units:g}. Rejected — the risk is never raised to fit.")
+                else:
+                    add("Size", True, f"{units:g} units, risking ${risk_usd:.2f} ({lim.risk_per_trade_pct}% limit ${budget:.2f}).")
+                notional = units * unit_value
+                add("Margin", units >= min_units and notional <= free + 1e-6,
+                    f"Notional ${notional:,.0f}; free at {lim.max_leverage}:1 is ${max(free, 0):,.0f}.")
 
     ok = all(c["passed"] for c in checks)
     return RiskResult(ok, units if ok else 0, entry, round(risk_usd, 2) if ok else 0.0, checks)
+
+
+def _clean(units: float):
+    """Whole numbers stay ints (OANDA units); fractions (e.g. 0.01-lot gold) keep a tidy float."""
+    r = round(units, 8)
+    return int(r) if float(r).is_integer() else r

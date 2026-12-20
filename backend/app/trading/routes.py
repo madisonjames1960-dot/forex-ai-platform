@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.db.models import BacktestRun, Decision, EquitySnapshot, Position, StrategyDeployment, User
 from app.db.session import get_db
 from app.execution.broker import PaperBroker
-from app.market_data.instruments import MAJORS
+from app.market_data.instruments import CATALOGUE, MAJORS
 from app.market_data.sessions import SESSIONS
 from app.strategies import registry
 from app.trading import state as st
@@ -128,8 +128,11 @@ class DeployIn(BaseModel):
 def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     inst = body.instrument.upper().replace("/", "_")
     s = registry.get(db, body.strategy)
-    if s is None or inst not in MAJORS:
+    if s is None or inst not in CATALOGUE:
         raise HTTPException(422, "Unknown strategy or pair.")
+    from app.market_data.watch import chosen
+    if inst not in chosen(db):
+        raise HTTPException(422, f"{inst.replace('_', '/')} is switched off in your instrument list (Settings).")
     run = _latest_runs(db).get((body.strategy, inst))
     if run is None or run.verdict != "promising" or run.version != s.version:
         raise HTTPException(409, "Only strategies whose latest Lab test is 'promising' (same version) can be paper traded.")

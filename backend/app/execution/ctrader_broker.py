@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Position
 from app.execution.oanda_broker import (ID_RE, AccountSummary, BrokerError, BrokerRejected, BrokerUncertain,
                                         RealBroker)
-from app.market_data.instruments import MAJORS
+from app.market_data.instruments import ALL as CATALOGUE_ALL, MAJORS
 
 HOSTS = {"live": "wss://live.ctraderapi.com:5036", "practice": "wss://demo.ctraderapi.com:5036"}
 TOKEN_URL = "https://openapi.ctrader.com/apps/token"
@@ -264,7 +264,7 @@ class CTraderBroker(RealBroker):
         if self._symbols is None:
             rows = self._req(SYMBOLS_LIST, {}, SYMBOLS_LIST_RES).get("symbol") or []
             out: dict[str, int] = {}
-            for inst in MAJORS:
+            for inst in CATALOGUE_ALL:
                 want = inst.replace("_", "")
                 exact = [r for r in rows if r.get("symbolName", "").upper() == want]
                 loose = [r for r in rows if r.get("symbolName", "").upper().replace(".", "").startswith(want)]
@@ -287,6 +287,26 @@ class CTraderBroker(RealBroker):
                 raise BrokerError(f"cTrader gave no details for {instrument}.")
             self._spec[sid] = rows[0]
         return self._spec[sid]
+
+    def instrument_specs(self, instruments: list[str]) -> dict:
+        """Real contract details from cTrader. Volumes in cTrader are in 1/100 of a unit."""
+        out = {}
+        names = {}
+        for inst in instruments:
+            sid = self.symbols().get(inst)
+            if sid is None:
+                out[inst] = {"available": False}
+                continue
+            sp = self.spec(inst)
+            names[inst] = sid
+            out[inst] = {"available": sp.get("tradingMode", "ENABLED") in ("ENABLED", 0, None), "broker_symbol": str(sid),
+                         "min_units": int(sp.get("minVolume") or 100) / 100, "unit_step": int(sp.get("stepVolume") or 100) / 100,
+                         "max_units": (int(sp["maxVolume"]) / 100) if sp.get("maxVolume") else None,
+                         "contract_size": int(sp.get("lotSize") or 10000000) / 100, "digits": sp.get("digits"),
+                         "pip": 10 ** -int(sp["pipPosition"]) if sp.get("pipPosition") is not None else None,
+                         "swap_long": sp.get("swapLong"), "swap_short": sp.get("swapShort"),
+                         "commission": sp.get("commission"), "source": "cTrader"}
+        return out
 
     # ---------- account ----------
     def summary(self) -> AccountSummary:

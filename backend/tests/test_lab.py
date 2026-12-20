@@ -124,7 +124,7 @@ def test_backtest_job_end_to_end(client, auth, db):
 
 def test_lab_input_validation(client, auth):
     assert client.post("/api/lab/backtests", headers=auth, json={"strategies": ["magic"], "instruments": ["EUR_USD"]}).status_code == 422
-    assert client.post("/api/lab/backtests", headers=auth, json={"strategies": ["breakout"], "instruments": ["XAU_USD"]}).status_code == 422
+    assert client.post("/api/lab/backtests", headers=auth, json={"strategies": ["breakout"], "instruments": ["DOGE_USD"]}).status_code == 422
     assert client.post("/api/lab/backtests", headers=auth, json={"strategies": ["breakout"], "instruments": ["EUR_USD"], "risk_pct": 5}).status_code == 422
     assert client.post("/api/lab/data/sync", headers=auth, json={"instruments": ["EUR_USD"]}).status_code == 503  # no provider
     assert len(client.get("/api/lab/strategies", headers=auth).json()["strategies"]) == 7

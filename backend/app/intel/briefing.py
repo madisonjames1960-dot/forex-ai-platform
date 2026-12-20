@@ -33,7 +33,8 @@ def gather(db: Session, now: datetime) -> dict:
     strength = mkt.strength_from_changes(ch["today"]) if ch["ok"] else []
     strength5 = mkt.strength_from_changes(ch["five_days"]) if ch["ok"] else []
     pairs = []
-    for inst in MAJORS:
+    from app.market_data.watch import enabled
+    for inst in enabled(db):
         try:
             pairs.append(cond.classify(inst, analyse_instrument(db, inst)))
         except ProviderError:

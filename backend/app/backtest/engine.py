@@ -20,8 +20,9 @@ from app.market_data.instruments import pip_size
 from app.strategies.base import Strategy
 
 # Conservative typical spreads (pips) used only when a candle has no recorded spread.
-TYPICAL_SPREAD_PIPS = {"EUR_USD": 1.4, "USD_JPY": 1.4, "GBP_USD": 1.8, "AUD_USD": 1.6,
-                       "USD_CAD": 2.2, "USD_CHF": 2.0, "NZD_USD": 2.2}
+from app.market_data.instruments import CATALOGUE as _CAT
+
+TYPICAL_SPREAD_PIPS = {k: v.typical_spread_pips for k, v in _CAT.items()}
 
 
 @dataclass
@@ -66,8 +67,29 @@ class Result:
 
 
 def _usd(instrument: str, quote_amount: float, price: float) -> float:
-    """Convert an amount in the quote currency to USD (USD account)."""
-    return quote_amount if instrument.endswith("_USD") else quote_amount / price
+    """Convert an amount in the quote currency to USD (USD account). Pairs with USD are exact. Crosses
+    (e.g. EUR_GBP) use today's conversion price — an approximation, stated in the Lab results."""
+    q = instrument.split("_")[1]
+    if q == "USD":
+        return quote_amount
+    if instrument.startswith("USD_"):
+        return quote_amount / price
+    return quote_amount * cross_rate(q)
+
+
+def cross_rate(currency: str) -> float:
+    from app.market_data import rates
+    r = rates.quote_usd(currency)
+    if r is None:
+        from app.market_data import service
+        try:
+            service.get_prices()
+        except Exception:
+            pass
+        r = rates.quote_usd(currency)
+    if r is None:
+        raise ValueError(f"No live {currency}/USD price to convert results to dollars. Try again when prices load.")
+    return r
 
 
 def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instrument: str,

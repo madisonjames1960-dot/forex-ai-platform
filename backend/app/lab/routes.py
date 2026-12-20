@@ -11,7 +11,7 @@ from app.jobs import queue
 from app.lab import history
 from app.market_data import service as market
 from app.market_data.base import ProviderError
-from app.market_data.instruments import MAJORS
+from app.market_data.instruments import CATALOGUE, MAJORS
 from app.strategies import registry
 
 router = APIRouter(prefix="/api/lab", tags=["lab"])
@@ -20,7 +20,7 @@ LAB_TIMEFRAMES = ("H1",)  # strategies are written for H1; more timeframes come 
 
 def _pairs(v: list[str]) -> list[str]:
     out = [x.upper().replace("/", "_") for x in v]
-    bad = [x for x in out if x not in MAJORS]
+    bad = [x for x in out if x not in CATALOGUE]
     if bad or not out:
         raise ValueError(f"Unsupported pairs: {bad or 'none given'}")
     return list(dict.fromkeys(out))

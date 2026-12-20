@@ -195,6 +195,10 @@ class RiskSettings(Owned, Base):
     min_stop_pips: Mapped[float] = mapped_column(Numeric(6, 2), default=5.0)
     max_leverage: Mapped[float] = mapped_column(Numeric(6, 2), default=10.0)
     block_when_calendar_unknown: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Instruments this user trades/watches (catalogue names). Default = the 7 majors. Off = no new trades on it.
+    enabled_instruments: Mapped[list] = mapped_column(JSON, default=lambda: ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD",
+                                                                             "USD_CAD", "USD_CHF", "NZD_USD"],
+                                                      server_default='["EUR_USD","GBP_USD","USD_JPY","AUD_USD","USD_CAD","USD_CHF","NZD_USD"]')
     allowed_sessions: Mapped[list] = mapped_column(JSON, default=lambda: ["Sydney", "Tokyo (Asian)", "London", "New York"])
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -441,3 +445,18 @@ class Briefing(Owned, Base):
     facts: Mapped[dict] = mapped_column(JSON, default=dict)
     content: Mapped[dict] = mapped_column(JSON, default=dict)
     written_by: Mapped[str] = mapped_column(String(20), default="rules")  # rules | ai
+
+
+class BrokerInstrument(Base):
+    """What a broker actually offers, with its own contract specs. broker_key: 'server:oanda' for the platform's
+    data account, 'account:<broker_accounts.id>' for a user's connected account. Refreshed at most daily."""
+    __tablename__ = "broker_instruments"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    broker_key: Mapped[str] = mapped_column(String(40))
+    instrument: Mapped[str] = mapped_column(String(20))
+    broker_symbol: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    available: Mapped[bool] = mapped_column(Boolean, default=True)
+    specs: Mapped[dict] = mapped_column(JSON, default=dict)
+    refreshed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (Index("uq_broker_instrument", "broker_key", "instrument", unique=True),)

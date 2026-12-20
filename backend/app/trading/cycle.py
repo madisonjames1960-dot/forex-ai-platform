@@ -270,13 +270,15 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         if sig is None:
             continue
         q = quotes.get(dep.instrument)
-        quote = Quote(q["bid"], q["ask"], q["stale"], q["tradeable"]) if q else None
+        quote = Quote(q["bid"], q["ask"], q["stale"], q["tradeable"], q.get("quote_usd")) if q else None
         acct_state, _ = st.account_state(db, quotes, now, summary)
         ev = calendar.event_risk(db, dep.instrument.split("_"), now)
         mkt = MarketState(sess["market_open"], frozenset(s["name"] for s in sess["sessions"] if s["active"]),
                           ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]))
         prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy)
-        result = evaluate(prop, quote, acct_state, lim, st.controls(st.system_state(db), broker_ok, broker_note), mkt)
+        from app.market_data.specs import spec_for
+        result = evaluate(prop, quote, acct_state, lim, st.controls(st.system_state(db), broker_ok, broker_note), mkt,
+                          spec_for(db, dep.instrument))
         proposal = {"stop": sig.stop, "target": sig.target, "reason": sig.reason, "max_bars": sig.max_bars,
                     "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd,
                     "tested": _tested(db, dep)}

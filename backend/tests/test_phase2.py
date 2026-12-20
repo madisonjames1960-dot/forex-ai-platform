@@ -22,7 +22,7 @@ def reset():
     clear_cache()
     cal.set_client(None)
     from app.analysis import routes
-    routes._scan_cache.update(at=0.0, data=None)
+    routes._scan_cache.clear()
     yield
     cal.set_client(None)
 
@@ -269,7 +269,7 @@ def test_analysis_and_scan_endpoints(client, auth):
     assert "untested" in a["disclaimer"]
     s = client.get("/api/analysis/scan", headers=auth).json()
     assert len(s["pairs"]) == 7 and s["calendar_connected"] is False
-    assert client.get("/api/analysis/XAU_USD", headers=auth).status_code == 404
+    assert client.get("/api/analysis/DOGE_USD", headers=auth).status_code == 404
 
 
 def test_scan_without_provider(client, auth):

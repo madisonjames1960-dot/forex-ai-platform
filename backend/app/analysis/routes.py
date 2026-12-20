@@ -17,7 +17,7 @@ from app.market_data.base import ProviderError, ProviderNotConfigured
 from app.market_data.instruments import MAJORS, check_instrument
 
 router = APIRouter(prefix="/api/analysis", tags=["analysis"])
-_scan_cache: dict = {"at": 0.0, "data": None}
+_scan_cache: dict = {}  # instrument -> (monotonic time, row); shared, each user sees their own list
 _scan_lock = threading.Lock()
 
 DISCLAIMER = ("Candidates are untested ideas, not trade signals. Strategies are backtested in Phase 3, "
@@ -48,16 +48,17 @@ def _full(db: Session, inst: str, prices: dict, now: datetime) -> dict:
 def scan_all(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     s = get_settings()
     with _scan_lock:
-        if _scan_cache["data"] and time.monotonic() - _scan_cache["at"] < s.analysis_cache_seconds:
-            return _scan_cache["data"]
+        from app.market_data.watch import enabled
         now = datetime.now(timezone.utc)
-        calendar.refresh(db, now)
-        prices = _prices()
-        rows = []
+        mine = enabled(db)
+        todo = [i for i in mine if not (i in _scan_cache and time.monotonic() - _scan_cache[i][0] < s.analysis_cache_seconds)]
+        if todo:
+            calendar.refresh(db, now)
+            prices = _prices()
         try:
-            for inst in MAJORS:
+            for inst in todo:
                 r = _full(db, inst, prices, now)
-                rows.append({"instrument": inst, "alignment": r["alignment"], "summary": r["summary"],
+                _scan_cache[inst] = (time.monotonic(), {"instrument": inst, "alignment": r["alignment"], "summary": r["summary"],
                              "biases": {t: r["timeframes"][t].get("bias") for t in ("D", "H4", "H1")},
                              "regime_h4": r["timeframes"]["H4"].get("regime", {}).get("regime"),
                              "volatility_h1": r["timeframes"]["H1"].get("volatility", {}).get("state"),
@@ -68,10 +69,9 @@ def scan_all(db: Session = Depends(get_db), _: User = Depends(get_current_user))
             db.commit()
         except ProviderError as e:
             raise _err(e)
-        data = {"generated_at": now.isoformat(), "pairs": rows, "disclaimer": DISCLAIMER,
+        rows = [_scan_cache[i][1] for i in mine if i in _scan_cache]
+        return {"generated_at": now.isoformat(), "pairs": rows, "disclaimer": DISCLAIMER,
                 "calendar_connected": calendar.configured()}
-        _scan_cache.update(at=time.monotonic(), data=data)
-        return data
 
 
 @router.get("/{instrument}")

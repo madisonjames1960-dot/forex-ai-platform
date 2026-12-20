@@ -39,7 +39,8 @@ def limits(rs: RiskSettings) -> Limits:
     return Limits(float(rs.risk_per_trade_pct), float(rs.max_daily_loss_pct), float(rs.max_weekly_loss_pct),
                   float(rs.max_drawdown_pct), rs.max_open_positions, rs.max_positions_per_currency,
                   float(rs.min_reward_risk), float(rs.min_stop_pips), float(rs.max_leverage),
-                  rs.block_when_calendar_unknown, tuple(rs.allowed_sessions or ()))
+                  rs.block_when_calendar_unknown, tuple(rs.allowed_sessions or ()),
+                  tuple(rs.enabled_instruments or ()))
 
 
 def controls(st: SystemState, broker_ok: bool = True, broker_note: str = "") -> Controls:

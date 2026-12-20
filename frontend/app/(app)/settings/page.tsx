@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import AISettingsCard from "@/components/AISettingsCard";
 import BrokerAccountsCard from "@/components/BrokerAccountsCard";
 import InstallApp from "@/components/InstallApp";
+import InstrumentsCard from "@/components/InstrumentsCard";
 import NotificationsCard from "@/components/NotificationsCard";
 import RiskSettingsForm from "@/components/RiskSettingsForm";
 import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "@/components/ui";
@@ -79,6 +80,7 @@ export default function SettingsPage() {
       <InstallApp />
       <NotificationsCard />
       <SignInCard />
+      <ChangePasswordCard />
 
       <Card title="Operating mode">
         {!s ? <Skeleton className="h-16" /> : (
@@ -89,6 +91,7 @@ export default function SettingsPage() {
         )}
       </Card>
 
+      <InstrumentsCard />
       <Card title="Risk limits">
         <RiskSettingsForm />
       </Card>
@@ -139,6 +142,41 @@ function SignInCard() {
         <Button variant="ghost" onClick={signOutEverywhere} disabled={busy}>{busy ? "Signing out..." : "Sign out on all devices"}</Button>
         {error && <p className="text-down">{error}</p>}
       </div>
+    </Card>
+  );
+}
+
+function ChangePasswordCard() {
+  const [f, setF] = useState({ current: "", next: "", confirm: "" });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const field = "mt-1 w-full rounded-xl border border-line bg-panel-2 px-3 py-2.5 text-sm outline-none focus:border-accent";
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(null);
+    if (f.next !== f.confirm) { setMsg({ ok: false, text: "The new passwords don't match." }); return; }
+    setBusy(true);
+    try {
+      const r = await api<{ access_token: string }>("/api/auth/change-password", { method: "POST",
+        body: JSON.stringify({ current_password: f.current, new_password: f.next, confirm_password: f.confirm }) });
+      token.set(r.access_token); // this device stays signed in; every other device is signed out
+      setF({ current: "", next: "", confirm: "" });
+      setMsg({ ok: true, text: "Password changed. Other devices have been signed out." });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof ApiError ? e.message : "Could not change the password. Try again." });
+    } finally { setBusy(false); }
+  };
+  return (
+    <Card title="Change password">
+      <form onSubmit={submit} className="space-y-3 text-sm" autoComplete="on">
+        <p className="text-muted">No email or SMS code needed: your current password proves it&apos;s you. At least 10 characters.</p>
+        <label className="block">Current password<input type="password" autoComplete="current-password" required value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} className={field} /></label>
+        <label className="block">New password<input type="password" autoComplete="new-password" required minLength={10} value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} className={field} /></label>
+        <label className="block">Confirm new password<input type="password" autoComplete="new-password" required value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} className={field} /></label>
+        <Button type="submit" disabled={busy}>{busy ? "Changing..." : "Change password"}</Button>
+        {msg && <p className={msg.ok ? "text-up" : "text-down"}>{msg.text}</p>}
+        <p className="text-xs text-muted">Forgot it? Sign out and use &quot;Forgot password&quot; on the sign-in page.</p>
+      </form>
     </Card>
   );
 }

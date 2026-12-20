@@ -65,11 +65,13 @@ def clean_db(request):
     engine = get_engine()
     Base.metadata.create_all(engine)
     with engine.begin() as c:
-        c.execute(text("TRUNCATE users, login_attempts, audit_logs, system_state, candles, data_quality_events, economic_events, api_usage, scan_results, jobs, backtest_runs, risk_settings, paper_account, strategy_deployments, positions, decisions, equity_snapshots, ai_usage, chat_messages, research_reports, push_subscriptions, notification_settings, notification_log, custom_strategies, auth_tokens, platform_settings, broker_accounts, briefings RESTART IDENTITY CASCADE"))
+        c.execute(text("TRUNCATE users, login_attempts, audit_logs, system_state, candles, data_quality_events, economic_events, api_usage, scan_results, jobs, backtest_runs, risk_settings, paper_account, strategy_deployments, positions, decisions, equity_snapshots, ai_usage, chat_messages, research_reports, push_subscriptions, notification_settings, notification_log, custom_strategies, auth_tokens, platform_settings, broker_accounts, briefings, broker_instruments RESTART IDENTITY CASCADE"))
     service.set_adapter(None)
     service.clear_quote_cache()
     from app.market_data import routes as mroutes
-    mroutes._watch_cache.update(at=0.0, data=None)
+    mroutes._watch_cache.clear()
+    from app.analysis import routes as aroutes
+    aroutes._scan_cache.clear()
     TEST_USER["id"] = None
     if "db" in request.fixturenames and "auth" not in request.fixturenames:
         TEST_USER["id"] = make_user()

@@ -84,3 +84,43 @@ def test_every_check_reported_even_when_approved():
     r = evaluate(BUY, Q, ACCT, LIM, CTL, MKT)
     names = {c["name"] for c in r.checks}
     assert {"Emergency stop", "Daily loss", "Drawdown", "Spread", "News", "Reward:risk", "Margin"} <= names
+
+
+# ---------------- Pro upgrade A: crosses, metals and broker specs ----------------
+
+def test_cross_pair_sizing_uses_the_usd_rate():
+    from app.risk.engine import Quote as Q, Spec, evaluate
+    # EUR/GBP at 0.8500, stop 30 pips; GBP worth $1.25. $50 budget / (0.0030 * 1.25) = 13,333 units
+    p = Proposal("EUR_GBP", 1, 0.8470, 0.8560, "t")
+    r = evaluate(p, Q(0.8499, 0.8500, False, True, 1.25), ACCT, LIM, CTL, MKT, Spec())
+    assert r.approved, r.failed
+    assert r.units == 13333 and abs(r.risk_usd - 50.0) < 0.01
+
+
+def test_cross_without_usd_rate_is_blocked_not_guessed():
+    from app.market_data import rates
+    from app.risk.engine import Quote as Q, evaluate
+    rates.clear()
+    r = evaluate(Proposal("EUR_GBP", 1, 0.8470, 0.8560, "t"), Q(0.8499, 0.85, False, True, None), ACCT, LIM, CTL, MKT)
+    assert not r.approved and any(c["name"] == "USD value" for c in r.failed)
+
+
+def test_broker_minimum_rejects_instead_of_raising_risk():
+    from app.risk.engine import Quote as Q, Spec, evaluate
+    # Gold on MetaTrader: 1 lot = 100 oz, min 0.01 lot = 1 oz, step 1 oz. $50 risk, $80 stop -> 0.625 oz < 1 oz
+    p = Proposal("XAU_USD", 1, 1920.0, 2200.0, "t")
+    r = evaluate(p, Q(1999.8, 2000.0, False, True), ACCT, LIM, CTL, MKT, Spec(min_units=1, unit_step=1))
+    assert not r.approved and "minimum" in next(c["detail"] for c in r.failed if c["name"] == "Size")
+    # with a wider budget it rounds DOWN to the step
+    p2 = Proposal("XAU_USD", 1, 1990.0, 2030.0, "t")
+    r2 = evaluate(p2, Q(1999.8, 2000.0, False, True), ACCT, LIM, CTL, MKT, Spec(min_units=1, unit_step=1))
+    assert r2.approved and r2.units == 5 and r2.risk_usd <= 50  # $50 / $10 per oz = 5 oz
+
+
+def test_fractional_lot_steps_and_unavailable_instrument():
+    from app.risk.engine import Quote as Q, Spec, evaluate
+    p = Proposal("XAU_USD", 1, 1990.0, 2030.0, "t")
+    r = evaluate(p, Q(1999.8, 2000.0, False, True), ACCT, LIM, CTL, MKT, Spec(min_units=0.01, unit_step=0.01))
+    assert r.approved and r.units == 5 or r.units == 5.0
+    r = evaluate(p, Q(1999.8, 2000.0, False, True), ACCT, LIM, CTL, MKT, Spec(available=False, note="Not offered."))
+    assert not r.approved and any(c["name"] == "Instrument" for c in r.failed)

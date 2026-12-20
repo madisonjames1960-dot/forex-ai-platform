@@ -19,7 +19,7 @@ from app.db.models import Position
 from app.execution.oanda_broker import (ID_RE, AccountSummary, BrokerError, BrokerRejected, BrokerUncertain,
                                         RealBroker)
 from app.market_data.adapters.oanda import parse_time
-from app.market_data.instruments import MAJORS
+from app.market_data.instruments import CATALOGUE, MAJORS
 
 PROVISIONING = "https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai"
 REGION_RE = re.compile(r"^[a-z0-9-]{2,40}$")
@@ -136,12 +136,30 @@ class MetaApiBroker(RealBroker):
     def instrument(self, symbol: str) -> str | None:
         s = symbol[: len(symbol) - len(self.suffix)] if self.suffix and symbol.endswith(self.suffix) else symbol
         inst = f"{s[:3]}_{s[3:6]}" if len(s) == 6 else s
-        return inst if inst in MAJORS else None
+        return inst if inst in CATALOGUE else None
 
     def spec(self, instrument: str) -> dict:
         if instrument not in self._spec:
             self._spec[instrument] = self._get(f"/symbols/{self.symbol(instrument)}/specification")
         return self._spec[instrument]
+
+    def instrument_specs(self, instruments: list[str]) -> dict:
+        """Real contract details from the MetaTrader server (via MetaApi). MT volumes are in lots."""
+        out = {}
+        for inst in instruments:
+            try:
+                sp = self.spec(inst)
+            except BrokerError:
+                out[inst] = {"available": False}
+                continue
+            c = float(sp.get("contractSize") or 100000)
+            mode = str(sp.get("tradeMode") or "SYMBOL_TRADE_MODE_FULL")
+            out[inst] = {"available": mode.endswith("FULL"), "broker_symbol": self.symbol(inst), "contract_size": c,
+                         "min_units": float(sp.get("minVolume") or 0.01) * c, "unit_step": float(sp.get("volumeStep") or 0.01) * c,
+                         "max_units": float(sp["maxVolume"]) * c if sp.get("maxVolume") else None,
+                         "digits": sp.get("digits"), "tick_size": sp.get("tickSize"), "swap_long": sp.get("swapLong"),
+                         "swap_short": sp.get("swapShort"), "trade_mode": mode, "source": "MetaTrader"}
+        return out
 
     def _contract(self, instrument: str) -> float:
         return float(self.spec(instrument).get("contractSize") or 100000)
@@ -157,7 +175,7 @@ class MetaApiBroker(RealBroker):
 
     def _as_trade(self, p: dict) -> dict:
         inst = self.instrument(p.get("symbol", "")) or p.get("symbol", "")
-        units = float(p.get("volume", 0)) * (self._contract(inst) if inst in MAJORS else 100000)
+        units = float(p.get("volume", 0)) * (self._contract(inst) if inst in CATALOGUE else 100000)
         sign = 1 if p.get("type") == "POSITION_TYPE_BUY" else -1
         return {"id": str(p["id"]), "instrument": inst, "currentUnits": str(int(round(units)) * sign),
                 "price": p.get("openPrice"), "openTime": p.get("time"),

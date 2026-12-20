@@ -117,6 +117,10 @@ class OandaBroker(RealBroker):
                                         "Accept-Datetime-Format": "RFC3339"})
 
     # ---------- low level ----------
+    def instrument_specs(self, instruments: list[str]) -> dict:
+        from app.market_data.specs import oanda_specs
+        return oanda_specs(self._get("/instruments").get("instruments", []), instruments)
+
     def _req(self, method: str, path: str, **kw) -> httpx.Response:
         try:
             return self._c.request(method, f"/v3/accounts/{self.account_id}{path}", **kw)

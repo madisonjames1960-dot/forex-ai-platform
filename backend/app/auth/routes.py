@@ -281,3 +281,56 @@ def reset(body: ResetIn, request: Request, db: Session = Depends(get_db)):
     db.commit()
     audit(db, user.email, "auth.password_reset", ip=client_ip(request))
     return TokenOut(access_token=create_access_token(user.id, user.session_version or 0))
+
+
+# ---------------- change password while signed in (no email or SMS code needed) ----------------
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
+    confirm_password: str = Field(min_length=1, max_length=128)
+
+
+CHANGE_TRIES = 5
+CHANGE_WINDOW = timedelta(minutes=15)
+
+
+def password_problem(new: str, user: User) -> str | None:
+    """Same minimum as sign-up (10+ characters) plus a few common-sense rules."""
+    low = new.lower()
+    if len(new) < 10:
+        return "Use at least 10 characters."
+    if len(set(new)) < 5:
+        return "Use a less repetitive password."
+    if user.email and user.email.split("@")[0].lower() in low:
+        return "Don't use your email name in the password."
+    if low in {"password123", "1234567890", "qwertyuiop", "forexai123", "password1234"}:
+        return "This password is too common."
+    return None
+
+
+@router.post("/change-password", response_model=TokenOut)
+def change_password(body: ChangePasswordIn, request: Request, user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    """Signed-in users change their password with their current one. Every other device is signed out;
+    this device gets a fresh sign-in. 5 wrong current passwords per 15 minutes, then wait."""
+    since = datetime.now(timezone.utc) - CHANGE_WINDOW
+    fails = db.scalar(select(func.count(AuditLog.id)).where(
+        AuditLog.action == "auth.password_change_failed", AuditLog.actor == user.email, AuditLog.created_at >= since)) or 0
+    if fails >= CHANGE_TRIES:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many wrong tries. Wait 15 minutes and try again.")
+    if not verify_password(body.current_password, user.password_hash):
+        audit(db, user.email, "auth.password_change_failed", ip=client_ip(request))
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not correct.")
+    if body.new_password != body.confirm_password:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The new passwords don't match.")
+    if verify_password(body.new_password, user.password_hash):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The new password must be different from the current one.")
+    problem = password_problem(body.new_password, user)
+    if problem:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, problem)
+    user.password_hash = hash_password(body.new_password)
+    user.session_version = (user.session_version or 0) + 1  # sign out every other device
+    db.commit()
+    audit(db, user.email, "auth.password_changed", ip=client_ip(request))
+    return TokenOut(access_token=create_access_token(user.id, user.session_version or 0))

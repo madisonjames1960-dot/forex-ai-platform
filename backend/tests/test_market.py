@@ -78,8 +78,8 @@ def test_candles_validated_and_stored_then_cache_fallback(client, auth):
 
 
 def test_candles_reject_bad_input(client, auth):
-    assert client.get("/api/market/candles/XAU_USD", headers=auth).status_code == 404
-    assert client.get("/api/market/candles/EUR_USD?tf=W", headers=auth).status_code == 422
+    assert client.get("/api/market/candles/DOGE_USD", headers=auth).status_code == 404
+    assert client.get("/api/market/candles/EUR_USD?tf=Y", headers=auth).status_code == 422
 
 
 def test_provider_test_hides_balance(client, auth):
