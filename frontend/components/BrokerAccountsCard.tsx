@@ -1,4 +1,5 @@
 "use client";
+import RealUnproven from "@/components/RealUnproven";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, BrokerAccount, BrokerAccounts, BrokerKind } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
@@ -257,7 +258,10 @@ export default function BrokerAccountsCard() {
               {d.live_unlocked && d.live_problem && <p className="text-xs text-warn">{d.live_problem}</p>}
               {d.live_unlocked && <p className="text-xs text-muted">For real money, risk per trade must be 0.25% or less and the daily loss limit 1% or less. If anything looks wrong at the broker, the emergency stop switches on by itself.</p>}
               {d.live_unlocked ? (
-                <Button variant="ghost" onClick={turnOff} disabled={busy}>Turn real money off</Button>
+                <>
+                  <Button variant="ghost" onClick={turnOff} disabled={busy}>Turn real money off</Button>
+                  <RealUnproven />
+                </>
               ) : !unlock.open ? (
                 <button onClick={() => setUnlock({ ...unlock, open: true })} className="text-xs text-warn underline">Turn real money on</button>
               ) : (

@@ -26,6 +26,25 @@ def health(db: Session = Depends(get_db)):
     return {"status": "ok"}
 
 
+def _account_banner(db: Session, st) -> dict:
+    """What every screen's banner shows: which account and which kind of money is in use right now."""
+    from app.db.models import BrokerAccount
+    from app.trading.analytics import TITLES, source_of
+    src = source_of(st.broker)
+    if st.mode != "paper":
+        src = "analysis"
+    acct = db.get(BrokerAccount, st.broker_account_id) if st.broker_account_id else None
+    from app.brokers.service import TITLES as BROKERS, kind_of
+    name = None
+    if acct is not None:
+        num = acct.account_id or ""
+        name = f"{BROKERS.get(kind_of(st.broker), acct.kind)} {acct.label or ''} ···{num[-4:]}".replace("  ", " ").strip()
+    text = {"analysis": "Analysis only: no trades are placed", "paper": "Paper: pretend money",
+            "signals": "Signals only: you place trades yourself", "demo": f"Demo account: pretend money at {name or 'your broker'}",
+            "real": f"REAL MONEY: {name or 'your broker'}"}[src]
+    return {"source": src, "title": TITLES.get(src, "Analysis"), "name": name, "text": text, "real": src == "real"}
+
+
 @router.get("/api/system/status")
 def status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     s = get_settings()
@@ -39,6 +58,8 @@ def status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
         "emergency_stop": st.emergency_stop,
         "live_trading_available": s.live_trading_enabled,  # server switch LIVE_TRADING_ENABLED
         "live_unlocked": s.live_trading_enabled and st.live_unlocked_at is not None,
+        "real_unproven": st.real_unproven_at is not None,
+        "account": _account_banner(db, st),
         "data_provider": {"name": "oanda", "configured": s.oanda_configured, "environment": s.oanda_environment},
         "ai": {"provider": "gemini", "configured": bool(s.gemini_api_key), "model": s.gemini_model},
         "economic_calendar": {"name": calendar.provider_name(), "configured": calendar.configured()},

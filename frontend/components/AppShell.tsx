@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, api, savedUser, token, type CachedUser } from "@/lib/api";
 import ControlsBar from "./Controls";
+import AccountBanner from "./AccountBanner";
 import InstallApp from "./InstallApp";
 
 const ADMIN = { href: "/admin", label: "Admin", icon: "M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0" };
@@ -126,7 +127,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <main className={`pb-nav mx-auto w-full flex-1 p-4 sm:p-6 ${wide ? "max-w-[1680px]" : "max-w-6xl"}`}>{children}</main>
+      <main className={`pb-nav mx-auto w-full flex-1 p-4 sm:p-6 ${wide ? "max-w-[1680px]" : "max-w-6xl"}`}><AccountBanner />{children}</main>
 
       <nav className="safe-bottom fixed inset-x-0 bottom-0 z-20 flex overflow-x-auto border-t border-line bg-panel/95 backdrop-blur lg:hidden">
         {nav.map((n) => {

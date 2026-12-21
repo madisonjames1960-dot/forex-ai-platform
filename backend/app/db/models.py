@@ -64,6 +64,10 @@ class SystemState(Owned, Base):
     broker_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Real-money trading for this user: set only through the unlock steps on Settings, cleared by any lock.
     live_unlocked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Phase E: the user's own choice to let real money trade a Lab-passed strategy before its edge is proven
+    # (trade plan "PRACTICE ONLY"). Needs password + typed phrase; never set by the AI; a plan with no unseen-data
+    # results is still refused.
+    real_unproven_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     broker_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     broker_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     reconcile_issues: Mapped[list | None] = mapped_column(JSON, nullable=True)

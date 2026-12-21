@@ -240,61 +240,40 @@ def decisions(limit: int = 50, outcome: Literal["approved", "rejected", "ai_reje
 
 # ---------------- analytics ----------------
 
-def _group(ps: list[Position], key) -> dict:
-    g = {}
-    for p in ps:
-        g.setdefault(key(p), []).append(p)
-    return {k: {"trades": len(v), "win_rate": round(sum(1 for p in v if float(p.pnl_usd) > 0) / len(v) * 100, 1),
-                "expectancy_r": round(float(np.mean([float(p.r) for p in v])), 3),
-                "net_usd": round(sum(float(p.pnl_usd) for p in v), 2)} for k, v in sorted(g.items())}
-
-
 @router.get("/api/trading/analytics")
-def analytics(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    closed = db.scalars(select(Position).where(Position.status == "closed").order_by(Position.closed_at)).all()
-    snaps = db.scalars(select(EquitySnapshot).order_by(EquitySnapshot.time)).all()
-    step = max(1, len(snaps) // 400)
-    eq = [{"time": int(s.time.timestamp()), "value": float(s.equity)} for s in snaps[::step]]
-    if snaps and (not eq or eq[-1]["time"] != int(snaps[-1].time.timestamp())):
-        eq.append({"time": int(snaps[-1].time.timestamp()), "value": float(snaps[-1].equity)})
-    peak, dd_series, max_dd = 0.0, [], 0.0
-    for p in eq:
-        peak = max(peak, p["value"])
-        dd = (1 - p["value"] / peak) * 100 if peak else 0
-        max_dd = max(max_dd, dd)
-        dd_series.append({"time": p["time"], "value": round(-dd, 3)})
-    n = len(closed)
-    m = {"trades": n}
-    if n:
-        pnl = [float(p.pnl_usd) for p in closed]
-        rs = [float(p.r) for p in closed]
-        wins, losses = [x for x in pnl if x > 0], [-x for x in pnl if x <= 0]
-        streak = best = 0
-        for x in pnl:
-            streak = streak + 1 if x <= 0 else 0
-            best = max(best, streak)
-        m |= {"win_rate": round(len(wins) / n * 100, 1),
-              "profit_factor": round(sum(wins) / sum(losses), 3) if losses and sum(losses) > 0 else None,
-              "expectancy_r": round(float(np.mean(rs)), 3), "net_usd": round(sum(pnl), 2),
-              "avg_win_usd": round(float(np.mean(wins)), 2) if wins else None,
-              "avg_loss_usd": round(-float(np.mean(losses)), 2) if losses else None,
-              "max_consecutive_losses": best, "total_costs_usd": round(sum(float(p.cost_usd) for p in closed), 2),
-              "avg_mfe_pips": round(float(np.mean([float(p.mfe_pips) for p in closed])), 1),
-              "avg_mae_pips": round(float(np.mean([float(p.mae_pips) for p in closed])), 1)}
-    m["max_drawdown_pct"] = round(max_dd, 2)
+def analytics(source: Literal["paper", "demo", "real", "signals", "backtest"] | None = None, db: Session = Depends(get_db),
+              _: User = Depends(get_current_user)):
+    """Results for ONE source at a time (backtest, paper, demo, real money or signals), never mixed.
+    Without `source`, the source of the account in use now."""
+    from app.trading import analytics as an
+    names = registry.names(db)
+    current = an.source_of(st.system_state(db).broker)
+    source = source or current
+    closed_all = db.scalars(select(Position).where(Position.status == "closed").order_by(Position.closed_at)).all()
+    open_all = db.scalars(select(Position).where(Position.status == "open")).all()
+    latest = _latest_runs(db)
+    tabs = [{"key": "backtest", "title": an.TITLES["backtest"], "trades": sum(int(((r.summary or {}).get("out_of_sample") or {}).get("trades") or 0)
+                                                                         for r in latest.values()), "open": 0}]
+    for k in an.SOURCES:
+        tabs.append({"key": k, "title": an.TITLES[k], "trades": sum(1 for p in closed_all if an.source_of(p.broker) == k),
+                     "open": sum(1 for p in open_all if an.source_of(p.broker) == k)})
+    out = {"source": source, "current_source": current, "sources": tabs, "label": an.LABELS[source],
+           "compare": an.compare(closed_all, latest, names)}
+    if source == "backtest":
+        return out | {"backtest": an.backtest_rows(latest, names)}
+    closed = [p for p in closed_all if an.source_of(p.broker) == source]
+    brokers = {p.broker for p in closed} | ({st.system_state(db).broker} if current == source else set())
+    snaps_all = db.scalars(select(EquitySnapshot).where(EquitySnapshot.broker.in_(brokers or {"-"})).order_by(EquitySnapshot.time)).all()
+    pick = st.system_state(db).broker if current == source else (snaps_all[-1].broker if snaps_all else None)
+    snaps = [x for x in snaps_all if x.broker == pick]
     rej = db.scalars(select(Decision).where(Decision.outcome == "rejected").order_by(Decision.id.desc()).limit(500)).all()
-    blockers = {}
+    blockers: dict = {}
     for x in rej:
         for c in x.checks:
             if not c["passed"]:
                 blockers[c["name"]] = blockers.get(c["name"], 0) + 1
-    return {"metrics": m, "equity": eq, "drawdown": dd_series,
-            "by_strategy": _group(closed, lambda p, n=registry.names(db): n.get(p.strategy, p.strategy)),
-            "by_pair": _group(closed, lambda p: p.instrument.replace("_", "/")),
-            "by_session": _group(closed, lambda p: session_of(p.opened_at.hour)),
-            "by_exit": _group(closed, lambda p: p.exit_reason or "?"),
-            "rejection_reasons": dict(sorted(blockers.items(), key=lambda kv: -kv[1])),
-            "label": "Paper trading results (simulated fills at live prices)."}
+    return out | an.summary(closed, snaps, names) | {
+        "equity_account": pick, "rejection_reasons": dict(sorted(blockers.items(), key=lambda kv: -kv[1]))}
 
 
 # ---------------- controls ----------------
@@ -466,12 +445,51 @@ def live_unlock(body: LiveUnlockIn, db: Session = Depends(get_db), user: User = 
     return {"live_unlocked": True}
 
 
+class RealUnprovenIn(BaseModel):
+    on: bool
+    password: str = ""
+    confirm_text: str = ""
+
+
+UNPROVEN_PHRASE = "MY RISK"
+
+
+@router.post("/api/system/real-unproven")
+def real_unproven(body: RealUnprovenIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The user's own switch: let real money trade a Lab-passed strategy before its edge is statistically proven.
+    Turning it ON needs the password and the typed phrase; OFF works at once. The AI and chat can't use it."""
+    s = st.system_state(db)
+    if not body.on:
+        s.real_unproven_at = None
+        db.commit()
+        audit(db, user.email, "system.real_unproven", on=False)
+        return {"real_unproven": False}
+    from app.core.security import verify_password
+    if body.confirm_text.strip().upper() != UNPROVEN_PHRASE:
+        raise HTTPException(422, f"Type {UNPROVEN_PHRASE} to confirm.")
+    from sqlalchemy import func
+    from app.db.models import AuditLog
+    tries = db.scalar(select(func.count(AuditLog.id)).where(
+        AuditLog.action == "system.real_unproven_failed", AuditLog.actor == user.email,
+        AuditLog.created_at >= datetime.now(timezone.utc) - timedelta(minutes=15))) or 0
+    if tries >= 5:
+        raise HTTPException(429, "Too many wrong passwords. Try again in 15 minutes.")
+    if not verify_password(body.password, user.password_hash):
+        audit(db, user.email, "system.real_unproven_failed")
+        raise HTTPException(403, "Wrong password.")
+    s.real_unproven_at = datetime.now(timezone.utc)
+    db.commit()
+    audit(db, user.email, "system.real_unproven", on=True)
+    return {"real_unproven": True}
+
+
 @router.post("/api/system/live-lock")
 def live_lock(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Turns real money off for this user at once. New trades stop; open real trades are still managed
     (and can be closed); with none open, the user goes back to simulated trading."""
     s = st.system_state(db)
     s.live_unlocked_at = None
+    s.real_unproven_at = None  # locking real money also ends the "before proof" choice
     from app.brokers.service import is_live
     if is_live(s.broker):
         s.new_trades_enabled = False

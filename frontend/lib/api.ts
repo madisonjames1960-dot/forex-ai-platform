@@ -263,9 +263,21 @@ export type RiskSettingsT = { risk_per_trade_pct: number; max_daily_loss_pct: nu
 export type GroupUsd = Record<string, { trades: number; win_rate: number; expectancy_r: number; net_usd: number }>;
 export type Analytics = { metrics: { trades: number; win_rate?: number; profit_factor?: number | null; expectancy_r?: number; net_usd?: number;
   avg_win_usd?: number | null; avg_loss_usd?: number | null; max_consecutive_losses?: number; total_costs_usd?: number;
-  avg_mfe_pips?: number; avg_mae_pips?: number; max_drawdown_pct: number };
+  avg_mfe_pips?: number; avg_mae_pips?: number; max_drawdown_pct: number; avg_entry_slippage_pips?: number };
   equity: { time: number; value: number }[]; drawdown: { time: number; value: number }[];
-  by_strategy: GroupUsd; by_pair: GroupUsd; by_session: GroupUsd; by_exit: GroupUsd; rejection_reasons: Record<string, number>; label: string };
+  by_strategy: GroupUsd; by_pair: GroupUsd; by_session: GroupUsd; by_exit: GroupUsd; rejection_reasons: Record<string, number>; label: string;
+  by_timeframe: GroupUsd; by_week: GroupUsd; by_month: GroupUsd; best: TradeLine[]; worst: TradeLine[]; equity_account: string | null };
+// Phase E: one source at a time (never mixed).
+export type ResultSource = "backtest" | "paper" | "demo" | "real" | "signals";
+export type TradeLine = { id: number; pair: string; side: "Buy" | "Sell"; strategy: string; closed_at: string | null; r: number; pnl_usd: number; exit_reason: string | null };
+export type CompareCell = { trades: number; win_rate: number | null; expectancy_r: number | null; net_usd?: number } | null;
+export type CompareRow = { strategy: string; pair: string; backtest: CompareCell; paper: CompareCell; demo: CompareCell; real: CompareCell;
+  signals: CompareCell; health: "as_tested" | "weaker" | "losing" | "too_early" };
+export type BacktestRow = { strategy: string; strategy_key: string; pair: string; verdict: string; trades: number; win_rate: number | null;
+  expectancy_r: number | null; profit_factor: number | null; max_drawdown_pct: number | null; by_session: GroupUsd; run_id: number };
+export type AnalyticsResponse = { source: ResultSource; current_source: ResultSource | "analysis"; label: string;
+  sources: { key: ResultSource; title: string; trades: number; open: number }[]; compare: CompareRow[] }
+  & ({ backtest: BacktestRow[] } | Analytics);
 
 // ---- Phase 5: AI ----
 export type ChatMsg = { id: number; role: "user" | "assistant"; content: string; tools_used: string[]; actions: string[]; source: "ai" | "command"; time: string };

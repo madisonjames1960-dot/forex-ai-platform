@@ -440,6 +440,8 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         real = bool(getattr(broker, "live", False))
         proposal["plan"] = _plan(dep, strat, sig, proposal, result, ev, real)
+        if real and proposal["plan"] and plan_mod.blocks_real_money(proposal["plan"]) and st.system_state(db).real_unproven_at:
+            plan_mod.owner_choice(proposal["plan"])  # the user chose real money before the edge is proven (if allowed)
         if real and (proposal["plan"] is None or plan_mod.blocks_real_money(proposal["plan"])):
             why = (proposal["plan"] or {}).get("verdict_reason") or plan_mod.NO_TRADE_TEXT + " The trade plan could not be built."
             _record(db, dep, bar_time, sig, "no_edge", why, proposal, result.checks)

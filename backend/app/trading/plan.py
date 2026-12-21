@@ -133,6 +133,21 @@ def build(*, instrument: str, direction: int, entry: float | None, stop: float, 
     }
 
 
+OWNER_CHOICE = "YOUR CHOICE"
+
+
+def owner_choice(plan: dict) -> dict:
+    """The user switched on "Real money before the edge is proven". Only a plan that HAS unseen-data results (the Lab
+    passed it, just with too few trades to prove it) changes; with no results at all it stays NO TRADE."""
+    conf = plan.get("confidence")
+    if plan.get("verdict") == "NO TRADE" and conf is not None:
+        plan["verdict"] = OWNER_CHOICE
+        plan["verdict_reason"] = ("Real money by your choice: the Lab passed this strategy, but its edge is not "
+                                  f"statistically proven yet ({conf['trades']} unseen trades, cautious estimate "
+                                  f"{conf['expectancy_low']:+.2f}R). You switched on real money before proof.")
+    return plan
+
+
 def blocks_real_money(plan: dict | None) -> bool:
     return bool(plan) and plan.get("verdict") == "NO TRADE"
 

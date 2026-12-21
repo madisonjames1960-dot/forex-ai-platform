@@ -255,8 +255,9 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
             return {"results": rows, "label": "historical simulation, not a guarantee"}
         if name == "get_performance":
             from app.trading.routes import analytics
-            a = analytics(db=db, _=None)
-            return {k: a[k] for k in ("metrics", "by_strategy", "by_pair", "by_session", "rejection_reasons", "label")}
+            a = analytics(source=None, db=db, _=None)  # the account in use now; other sources listed separately
+            return {k: a.get(k) for k in ("source", "label", "metrics", "by_strategy", "by_pair", "by_session", "by_month",
+                                          "rejection_reasons", "sources", "compare")}
         if name == "get_risk_settings":
             from app.trading.routes import _risk_dict
             return _risk_dict(st.risk_settings(db))

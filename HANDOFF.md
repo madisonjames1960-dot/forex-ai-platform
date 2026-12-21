@@ -394,3 +394,21 @@ Ask (owner, passing on a user's complaint): add other API-token brokers, gold an
 - UI: `components/TradePlan.tsx` (PlanView, MemoryView) on trade ideas, the decision journal and closed trades;
   outcome labels `no_edge` / `proposed`; Find a trade shows the NO TRADE text.
 - Tests: 366 backend pass (7 new in `tests/test_plan.py`); tsc, eslint, next build clean.
+
+## Phase E — analytics kept apart, account banner, real money before proof (Dec 21 2026)
+- `app/trading/analytics.py` + `GET /api/trading/analytics?source=backtest|paper|demo|real|signals` (default = source of
+  the account in use). Sources from `positions.broker`: paper | signals | `*_practice` = demo | `*_live` = real. Never
+  mixed. Per source: metrics (+ avg entry slippage from trade memory), equity/drawdown of ONE account (current one, or
+  the latest with snapshots), by strategy / pair / timeframe (all H1) / session / week / month / exit, best and worst 5.
+  `source=backtest`: latest Lab run per strategy+pair, out-of-sample only. Every answer: `sources` (tab counts) and
+  `compare` (Lab unseen vs paper/demo/real/signals per strategy+pair; health as_tested / weaker / losing / too_early once
+  10+ demo or paper trades). Assistant tool get_performance returns the same per-source view.
+- Banner on every screen (`components/AccountBanner.tsx`, from `/api/system/status` → `account`): Analysis only /
+  Paper / Signals only / Demo account (broker + label + last 4 digits) / REAL MONEY (red). Mode pill shows "Signals only".
+- Real money before proof (owner asked to keep a way to trade real money): `system_state.real_unproven_at` (migration
+  a8b9c0d1e2f3), `POST /api/system/real-unproven {on, password, confirm_text: "MY RISK"}` (5 wrong / 15 min, audited;
+  OFF needs nothing). When on, a real-money plan that is NO TRADE only because the edge isn't proven yet becomes
+  verdict "YOUR CHOICE" (`plan.owner_choice`) and may trade; a plan with NO unseen-data results stays NO TRADE.
+  Demo record, risk limits, live unlock and emergency stop unchanged. `live-lock` also clears it. UI: inside the
+  real-money box in Settings → broker accounts (`components/RealUnproven.tsx`). No AI/chat tool for it.
+- Tests: 373 backend pass (7 new in `tests/test_analytics.py`); tsc + next build clean; eslint: only the old cTrader effect error.

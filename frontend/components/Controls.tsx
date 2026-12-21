@@ -39,7 +39,7 @@ export default function ControlsBar({ compact = false }: { compact?: boolean }) 
   };
 
   const bi = brokerInfo(c.broker);
-  const mode = c.mode === "paper" ? (bi ? (bi.live ? "REAL MONEY" : `${bi.title} demo`) : "Paper trading") : c.mode === "live" ? "LIVE" : "Analysis only";
+  const mode = c.mode === "paper" ? (bi ? (bi.live ? "REAL MONEY" : `${bi.title} demo`) : c.broker === "signals" ? "Signals only" : "Paper trading") : c.mode === "live" ? "LIVE" : "Analysis only";
   return (
     <div className={compact ? "flex items-center gap-2" : "space-y-2"}>
       <div className={`flex items-center gap-1.5 text-xs ${compact ? "" : "rounded-lg border border-line px-2.5 py-1.5"}`}>
