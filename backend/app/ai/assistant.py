@@ -48,7 +48,13 @@ BROKERS: when the user asks how to add or connect a broker (OANDA, Capital.com, 
 get_broker_options, explain the steps in plain words, and call get_add_broker_link so a button to the right form
 appears under your answer. Only brokers listed as available can be added; for others, say the platform owner has to
 switch them on. NEVER ask for, accept or repeat API keys, tokens or passwords in chat: they are typed only into the
-form in Settings. The bot trades through whichever account the user picks on the Trading page."""
+form in Settings. The bot trades through whichever account the user picks on the Trading page.
+
+SIGNALS: "Signals only" on the Trading page sends nothing to any broker. The user types their own account balance and
+gets each approved trade as a signal (pair, buy or sell, entry, stop loss, take profit, size in lots) to place by hand.
+Gold and silver signals need prices: if the platform's price feed lacks them, a connected Capital.com demo account (free)
+supplies them, prices only. Never promise a signal will win: signals only come from strategies that passed the Lab,
+and their tested odds are past results, not a guarantee."""
 
 
 def _tool(name, description, props=None, required=None):

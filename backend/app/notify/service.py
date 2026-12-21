@@ -84,6 +84,37 @@ def _where(p) -> str:
             "real": "REAL MONEY"}[source_of_broker(p.broker)]
 
 
+def _px(instrument: str, price) -> str:
+    from app.market_data.instruments import CATALOGUE
+    ins = CATALOGUE.get(instrument)
+    return f"{float(price):.{ins.digits if ins else 5}f}"
+
+
+def _signal_opened(db: Session, p: Position, d: Decision) -> int:
+    """Signals only: everything needed to place the trade by hand."""
+    from app.market_data.instruments import lots
+    from app.trading.routes import SIGNAL_MAX_DRIFT, SIGNAL_VALID_MINUTES
+    entry, stop = float(p.entry_price), float(p.stop)
+    beyond = entry + abs(entry - stop) * SIGNAL_MAX_DRIFT * p.direction
+    target = f", take profit {_px(p.instrument, p.target)}" if p.target is not None else ""
+    body = (f"Entry about {_px(p.instrument, entry)}, stop loss {_px(p.instrument, stop)}{target}, "
+            f"size {lots(p.instrument, p.units):.2f} lots (you could lose about ${float(p.risk_usd):,.2f} if the stop is hit). "
+            f"Place it within {SIGNAL_VALID_MINUTES} minutes, and skip it if price is already past {_px(p.instrument, beyond)}.")
+    if (odds := odds_text((d.proposal or {}).get("tested"))):
+        body += f" {odds}"
+    return send(db, "trade_opened", f"open:{p.id}",
+                f"Signal: {'Buy' if p.direction == 1 else 'Sell'} {_pair(p.instrument)}", body[:600], url="/trading")
+
+
+def _signal_closed(db: Session, p: Position, pnl: float, why: str) -> int:
+    by_broker = (p.exit_reason or "").lower().startswith(("stop", "target"))
+    tail = ("Your broker closes it on its own at the same stop or target." if by_broker else
+            "If you took this trade and it's still open, close it at your broker now.")
+    return send(db, "trade_closed", f"close:{p.id}",
+                f"{_pair(p.instrument)} signal ended: {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f}",
+                f"It ended because {why}. {tail}", url="/trading")
+
+
 def after_cycle(db: Session, started_at: datetime) -> int:
     """Look at what happened in the last cycle and send the matching alerts."""
     n = 0
@@ -91,7 +122,9 @@ def after_cycle(db: Session, started_at: datetime) -> int:
     for d in db.scalars(select(Decision).where(Decision.created_at >= since)).all():
         if d.outcome == "approved" and d.position_id:
             p = db.scalar(select(Position).where(Position.id == d.position_id))
-            if p:
+            if p and p.broker == "signals":
+                n += _signal_opened(db, p, d)
+            elif p:
                 ex = (d.proposal or {}).get("explain") or {}
                 where = _where(p)
                 body = (f"{ex.get('meaning') or ''} If the stop is hit you could lose about ${float(p.risk_usd):,.2f}. "
@@ -113,10 +146,19 @@ def after_cycle(db: Session, started_at: datetime) -> int:
             continue
         pnl = float(p.pnl_usd or 0)
         from app.intel.explain import _exit_words
+        if p.broker == "signals":
+            n += _signal_closed(db, p, pnl, _exit_words(p.exit_reason))
+            continue
         n += send(db, "trade_closed", f"close:{p.id}",
                   f"{_pair(p.instrument)} closed with a {'profit' if pnl > 0 else 'loss'} of ${abs(pnl):,.2f}",
                   f"It closed because {_exit_words(p.exit_reason)}. One trade says little on its own; "
                   f"open the Trading page for the full review. ({_where(p)})")
+    for p in db.scalars(select(Position).where(Position.status == "open", Position.broker == "signals")).all():
+        if p.initial_stop is not None and float(p.stop) != float(p.initial_stop):  # break-even or trailing move
+            n += send(db, "trade_opened", f"sigstop:{p.id}:{float(p.stop)}",
+                      f"Move your {_pair(p.instrument)} stop to {_px(p.instrument, p.stop)}",
+                      f"The {'buy' if p.direction == 1 else 'sell'} signal is going well, so its stop loss moves to "
+                      f"{_px(p.instrument, p.stop)} to protect it. If you took this trade, change the stop at your broker.")
     s = st.system_state(db)
     if s.reconcile_issues:
         h = hashlib.sha1("|".join(s.reconcile_issues).encode()).hexdigest()[:16]

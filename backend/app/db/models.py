@@ -187,6 +187,8 @@ class RiskSettings(Owned, Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     risk_per_trade_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=0.5)
     max_daily_loss_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=1.0)
+    # Signals only: the balance of the user's own trading account, typed in by them, so each signal's size fits it.
+    signal_balance: Mapped[float | None] = mapped_column(Numeric(14, 2), nullable=True)
     max_weekly_loss_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=3.0)
     max_drawdown_pct: Mapped[float] = mapped_column(Numeric(6, 3), default=8.0)
     max_open_positions: Mapped[int] = mapped_column(Integer, default=3)
@@ -260,7 +262,9 @@ class Position(Owned, Base):
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     client_order_id: Mapped[str] = mapped_column(String(120), unique=True)  # blocks duplicate orders
     simulated: Mapped[bool] = mapped_column(Boolean, default=True)
-    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | oanda_practice
+    broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | signals | <kind>_<env>
+    # Signals only: what the user did with the signal ("taken" | "skipped"); None = not answered yet.
+    signal_action: Mapped[str | None] = mapped_column(String(10), nullable=True)
     broker_trade_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     strategy: Mapped[str] = mapped_column(String(40), index=True)
     version: Mapped[str] = mapped_column(String(20))

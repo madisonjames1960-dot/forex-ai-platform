@@ -117,6 +117,12 @@ def spec_for(db: Session, instrument: str) -> Spec:
     """Spec for the account that would place the trade: the user's active broker account, else the platform's
     data account (paper trading). Reads the broker's list at most once a day."""
     from app.brokers import service as brokers
+    from app.trading import state as st
+    if st.system_state(db).broker == "signals":
+        # Signals are placed by hand at the user's own broker: sizes in 0.01-lot steps, as most brokers take them.
+        ins = CATALOGUE.get(instrument)
+        lot = ins.contract_size if ins else 100000
+        return Spec(min_units=lot * 0.01, unit_step=lot * 0.01)
     acct = brokers.active_account(db)
     if acct is None:
         rows = stored(db, SERVER_KEY)

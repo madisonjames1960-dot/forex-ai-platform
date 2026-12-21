@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 import numpy as np
@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.db.models import BacktestRun, Decision, EquitySnapshot, Position, StrategyDeployment, User
 from app.db.session import get_db
 from app.execution.broker import PaperBroker
-from app.market_data.instruments import CATALOGUE, MAJORS
+from app.market_data.instruments import CATALOGUE, MAJORS, lots
 from app.market_data.sessions import SESSIONS
 from app.strategies import registry
 from app.trading import state as st
@@ -85,7 +85,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         "runner": {"last_seen": hb.isoformat() if hb else None, "seconds_ago": None if age is None else round(age),
                    "running": age is not None and age < RUNNER_STALE_SECONDS, "message": sysrow.runner_message},
         "open_positions": [_pos(p, quotes) for p in open_pos],
-        "broker": {"name": sysrow.broker, "real_broker": sysrow.broker != "paper",
+        "broker": {"name": sysrow.broker, "real_broker": sysrow.broker not in ("paper", "signals"),
                    "last_ok": sysrow.broker_ok_at.isoformat() if sysrow.broker_ok_at else None,
                    "error": broker_live_error or sysrow.broker_error, "reconcile_issues": sysrow.reconcile_issues or []},
         "deployments": [{"id": d.id, "strategy": d.strategy, "strategy_name": names.get(d.strategy, d.strategy),
@@ -361,7 +361,7 @@ def new_trades(body: SwitchIn, db: Session = Depends(get_db), user: User = Depen
 
 
 class BrokerIn(BaseModel):
-    broker: str = Field(max_length=20)  # paper | <oanda|ctrader|metaapi>_<practice|live>
+    broker: str = Field(max_length=20)  # paper | signals | <oanda|capital|ctrader|metaapi>_<practice|live>
     account: int | None = None  # one of your connected broker accounts; empty = the server's OANDA (owner only, practice)
 
 
@@ -375,8 +375,9 @@ def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depen
     if body.broker not in brokers.BROKER_NAMES:
         raise HTTPException(422, "Unknown broker.")
     s = st.system_state(db)
-    account_id = body.account if body.broker != "paper" else None
-    if s.broker == body.broker and (body.broker == "paper" or s.broker_account_id == account_id):
+    simulated = body.broker in brokers.SIMULATED
+    account_id = body.account if not simulated else None
+    if s.broker == body.broker and (simulated or s.broker_account_id == account_id):
         return {"broker": s.broker, "account": s.broker_account_id}
     if db.scalar(select(Position.id).where(Position.status == "open").limit(1)):
         raise HTTPException(409, "Close all open positions before switching broker.")
@@ -386,7 +387,9 @@ def set_broker(body: BrokerIn, db: Session = Depends(get_db), user: User = Depen
             raise HTTPException(403, problem)
         if account_id is None:
             raise HTTPException(422, "Choose which real-money account to use.")
-    if body.broker != "paper":
+    if body.broker == "signals" and not float(st.risk_settings(db).signal_balance or 0) > 0:
+        raise HTTPException(422, "Type your trading account's balance first, so each signal's size fits your account.")
+    if not simulated:
         if account_id is not None:
             row = db.scalar(select(BrokerAccount).where(BrokerAccount.id == account_id))
             if row is None:
@@ -641,3 +644,78 @@ def risk_usage(db: Session = Depends(get_db), _: User = Depends(get_current_user
             "currency_exposure": [{"currency": c, "positions": n, "limit": lim.max_positions_per_currency}
                                   for c, n in sorted(ccy.items(), key=lambda kv: -kv[1])],
             "risk_per_trade_pct": lim.risk_per_trade_pct, "account": info}
+
+
+# ---------------- signals only ----------------
+# In "signals" mode nothing is sent to a broker. Each trade the bot approves becomes a signal the user places by hand.
+
+SIGNAL_VALID_MINUTES = 60   # after this the entry price is old: skip it rather than chase it
+SIGNAL_MAX_DRIFT = 0.25     # don't enter once price has moved a quarter of the stop distance past the entry
+
+
+class SignalBalanceIn(BaseModel):
+    balance: float = Field(gt=0, le=10_000_000)
+
+
+@router.put("/api/signals/balance")
+def set_signal_balance(body: SignalBalanceIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The balance of the account the user trades by hand. Signal sizes and loss limits use it."""
+    rs = st.risk_settings(db)
+    before = None if rs.signal_balance is None else float(rs.signal_balance)
+    rs.signal_balance = round(body.balance, 2)
+    db.commit()
+    audit(db, user.email, "signals.balance", before=before, after=float(rs.signal_balance))
+    return {"balance": float(rs.signal_balance)}
+
+
+def _signal(p: Position, quotes: dict, now: datetime) -> dict:
+    d = _pos(p, quotes)
+    entry, stop0 = float(p.entry_price), float(p.initial_stop if p.initial_stop is not None else p.stop)
+    gap = abs(entry - stop0) * SIGNAL_MAX_DRIFT
+    ins = CATALOGUE.get(p.instrument)
+    digits = ins.digits if ins else 5
+    valid_until = p.opened_at + timedelta(minutes=SIGNAL_VALID_MINUTES)
+    q = quotes.get(p.instrument) or {}
+    now_px = q.get("ask") if p.direction == 1 else q.get("bid")
+    beyond = round(entry + gap, digits) if p.direction == 1 else round(entry - gap, digits)
+    if p.status != "open":
+        state = "closed"
+    elif now > valid_until:
+        state = "running"  # too late to enter; still followed to its stop or target
+    elif now_px is not None and ((p.direction == 1 and now_px > beyond) or (p.direction == -1 and now_px < beyond)):
+        state = "moved"  # price ran away from the entry: skip it
+    else:
+        state = "fresh"
+    return d | {"side": "Buy" if p.direction == 1 else "Sell", "pair": p.instrument.replace("_", "/"),
+                "lots": lots(p.instrument, p.units), "valid_until": valid_until.isoformat(),
+                "dont_enter_beyond": beyond, "price_now": now_px, "state": state,
+                "stop_moved": p.initial_stop is not None and float(p.initial_stop) != float(p.stop),
+                "action": p.signal_action}
+
+
+@router.get("/api/signals")
+def signals(limit: int = 30, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    rs = st.risk_settings(db)
+    rows = db.scalars(select(Position).where(Position.broker == "signals").order_by(Position.id.desc())
+                      .limit(min(max(limit, 1), 200))).all()
+    quotes = _quotes(db)[0] if any(p.status == "open" for p in rows) else {}
+    now = datetime.now(timezone.utc)
+    return {"on": st.system_state(db).broker == "signals",
+            "balance": None if rs.signal_balance is None else float(rs.signal_balance),
+            "valid_minutes": SIGNAL_VALID_MINUTES, "items": [_signal(p, quotes, now) for p in rows]}
+
+
+class SignalActionIn(BaseModel):
+    action: Literal["took", "skipped", "clear"]
+
+
+@router.post("/api/signals/{pos_id}/action")
+def signal_action(pos_id: int, body: SignalActionIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The user's own note on a signal: they placed it, or skipped it. Only for their records."""
+    p = db.get(Position, pos_id)
+    if not p or p.broker != "signals":
+        raise HTTPException(404, "No signal with that id.")
+    p.signal_action = None if body.action == "clear" else body.action
+    db.commit()
+    audit(db, user.email, "signals.action", position_id=p.id, choice=p.signal_action)
+    return {"id": p.id, "action": p.signal_action}

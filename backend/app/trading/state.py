@@ -103,7 +103,7 @@ def demo_record(db: Session, strategy: str, instrument: str, min_trades: int, la
     that is at least half of what the Lab promised on unseen data."""
     rows = db.scalars(select(Position).where(Position.status == "closed", Position.strategy == strategy,
                                              Position.instrument == instrument,
-                                             (Position.broker == "paper") | Position.broker.like("%_practice"))).all()
+                                             (Position.broker.in_(("paper", "signals"))) | Position.broker.like("%_practice"))).all()
     rs_ = [float(p.r) for p in rows if p.r is not None]
     n = len(rs_)
     name = instrument.replace("_", "/")
@@ -168,7 +168,10 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
     """Paper: from the simulated account. OANDA: balance/equity straight from the broker's account summary."""
     broker = system_state(db).broker
     acct = paper_account(db)
-    balance = float(broker_summary.balance) if broker_summary else float(acct.balance)
+    if broker == "signals":  # the user's own account balance, as they typed it (Signals only)
+        balance = float(risk_settings(db).signal_balance or 0)
+    else:
+        balance = float(broker_summary.balance) if broker_summary else float(acct.balance)
     open_pos = db.scalars(select(Position).where(Position.status == "open", Position.broker == broker)).all()
     upl = 0.0
     missing = []
@@ -207,7 +210,7 @@ def account_state(db: Session, quotes: dict, now: datetime, broker_summary=None)
             "margin_used": round(float(broker_summary.margin_used), 2) if broker_summary else round(sum(o[2] for o in opens), 2),
             "exposure_notional": round(sum(o[2] for o in opens), 2), "open_risk_usd": round(open_risk, 2), "open_positions": len(open_pos),
             "starting_balance": start_bal, "prices_missing_for": missing,
-            "simulated": broker == "paper", "broker": broker,
+            "simulated": broker in ("paper", "signals"), "broker": broker,
             "margin_available": float(broker_summary.margin_available) if broker_summary else None,
             "streak_pause": pause, "strategy_pauses": dict(per)}
     return state, info

@@ -22,7 +22,8 @@ OANDA_ACCOUNT_RE = re.compile(r"^\d{3}-\d{3}-\d{4,12}-\d{3}$")  # e.g. 101-004-1
 
 KINDS = ("oanda", "ctrader", "metaapi", "capital")
 TITLES = {"oanda": "OANDA", "ctrader": "cTrader", "metaapi": "MetaTrader", "capital": "Capital.com"}
-BROKER_NAMES = {"paper"} | {f"{k}_{e}" for k in KINDS for e in ("practice", "live")}
+SIMULATED = ("paper", "signals")  # nothing is sent to a broker
+BROKER_NAMES = set(SIMULATED) | {f"{k}_{e}" for k in KINDS for e in ("practice", "live")}
 
 
 def broker_name(kind: str, environment: str) -> str:
@@ -30,11 +31,11 @@ def broker_name(kind: str, environment: str) -> str:
 
 
 def kind_of(name: str) -> str | None:
-    return name.rsplit("_", 1)[0] if name in BROKER_NAMES and name != "paper" else None
+    return name.rsplit("_", 1)[0] if name in BROKER_NAMES and name not in SIMULATED else None
 
 
 def is_real(name: str) -> bool:
-    return name in BROKER_NAMES and name != "paper"
+    return name in BROKER_NAMES and name not in SIMULATED
 
 
 def is_live(name: str) -> bool:
@@ -398,6 +399,15 @@ def active_account(db: Session) -> BrokerAccount | None:
     if aid is None:
         return None
     return db.scalar(select(BrokerAccount).where(BrokerAccount.id == aid))
+
+
+def price_account(db: Session) -> BrokerAccount | None:
+    """For paper trading and Signals: a connected account whose prices can fill gaps in the platform's own price feed (gold or
+    silver, for example). Prices only: nothing is ever sent to it. Demo accounts first."""
+    rows = db.scalars(select(BrokerAccount).where(BrokerAccount.kind.in_(("capital", "metaapi")))
+                      .order_by(BrokerAccount.environment.desc(), BrokerAccount.id)).all()  # 'practice' before 'live'
+    ok = [r for r in rows if not r.check_error]
+    return (ok or rows or [None])[0]
 
 
 def current_broker(db: Session) -> RealBroker:

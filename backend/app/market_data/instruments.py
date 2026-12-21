@@ -131,3 +131,10 @@ def quote_to_usd(instrument: str, mids: dict[str, float], price: float | None = 
     if not px:
         return None
     return 1.0 / px if invert else px
+
+
+def lots(instrument: str, units: float) -> float:
+    """Units as standard lots (MetaTrader style), rounded down to 0.01 lot."""
+    ins = CATALOGUE.get(instrument)
+    size = ins.contract_size if ins else 100000
+    return int(round(float(units) / size * 100, 6)) / 100

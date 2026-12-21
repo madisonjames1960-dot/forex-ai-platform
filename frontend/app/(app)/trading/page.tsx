@@ -3,6 +3,7 @@ import Link from "next/link";
 import { DecisionExplain, HealthCard, TradeReview } from "@/components/intel";
 import { Fragment, useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
+import { SignalsCard } from "@/components/SignalsCard";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ApiError, BrokerAccounts, brokerInfo, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
@@ -53,6 +54,7 @@ export default function TradingPage() {
   const setMode = (mode: "paper" | "analysis_only") => {
     const text = mode === "paper"
       ? (live ? `Start REAL-MONEY trading? Enabled strategies will open real trades with your real money at ${bi?.title ?? "your broker"} when the risk engine approves them. You can lose money.`
+        : d?.broker.name === "signals" ? "Start sending signals? When a strategy that passed the Lab finds a trade and the risk checks approve it, you get a signal to place yourself at your broker. Nothing is sent to any broker."
         : d?.broker.real_broker ? `Start practice trading? Enabled strategies will send demo orders to your ${bi?.title ?? "broker"} demo account. No real money is used.`
         : "Start paper trading? Enabled strategies will open SIMULATED trades at live prices when the risk engine approves them. No real money is used.")
       : "Stop trading? No new trades will open. Open positions are still managed until they close.";
@@ -130,9 +132,11 @@ export default function TradingPage() {
           const accs = (brokers.data?.accounts ?? []).filter((x) => x.environment === "practice");
           const liveAccs = brokers.data?.live_unlocked ? (brokers.data.accounts ?? []).filter((x) => x.environment === "live") : [];
           const usingServer = d.broker.name === "oanda_practice" && !(brokers.data?.accounts ?? []).some((x) => x.active);
-          const choices: { key: string; title: string; hint: string; on: boolean; body: object; ok: string; ask: string; live?: boolean }[] = [
+          const choices: { key: string; title: string; hint: string; on: boolean; body: object; ok: string; ask: string; live?: boolean; signals?: boolean }[] = [
             { key: "paper", title: "Simulated (paper)", hint: "Fills simulated at live prices", on: d.broker.name === "paper", body: { broker: "paper" },
               ok: "Now using simulated fills.", ask: "Go back to simulated fills inside the platform? Only allowed with no open positions." },
+            { key: "signals", title: "Signals only", hint: "You place each trade yourself", on: d.broker.name === "signals", body: { broker: "signals" },
+              ok: "Signals only is on. New trades are off until you switch them on.", ask: "", signals: true },
             ...accs.map((x) => ({
               key: `acc-${x.id}`, title: x.label || `${x.title} demo`, hint: `${x.title} demo ${x.account_id}`, on: x.active, body: { broker: x.broker, account: x.id },
               ok: `Now using ${x.label || x.account_id}.`,
@@ -153,7 +157,12 @@ export default function TradingPage() {
               {choices.map((c) => (
                 <button key={c.key} disabled={busy || c.on} aria-pressed={c.on}
                   onClick={() => {
-                    if (c.live) {
+                    if (c.signals) {
+                      const t = window.prompt("Signals only: the bot sends nothing to any broker. You get each signal (pair, buy or sell, entry, stop loss, take profit, size in lots) and place it yourself.\n\nType your trading account's balance in USD, so each signal's size fits it:");
+                      const n = t === null ? NaN : Number(t.replace(/[$,\s]/g, ""));
+                      if (t !== null && !(n > 0)) setMsg({ ok: false, text: "Type your balance as a number above 0." });
+                      else if (n > 0) act(async () => { await api("/api/signals/balance", { method: "PUT", body: JSON.stringify({ balance: n }) }); return post("/api/system/broker", c.body); }, c.ok);
+                    } else if (c.live) {
                       const t = window.prompt("This account uses REAL MONEY. Approved trades can lose real money, and losses can be bigger than you expect. Type REAL MONEY to use it.");
                       if (t !== null && t.trim().toUpperCase() === "REAL MONEY") act(() => post("/api/system/broker", c.body), c.ok);
                     } else if (window.confirm(c.ask)) act(() => post("/api/system/broker", c.body), c.ok);
@@ -174,6 +183,8 @@ export default function TradingPage() {
           {brokers.data?.live_available ? (brokers.data.live_unlocked ? "Real money is on for you." : "Real money is off for you. You can turn it on in Settings.") : "Real-money accounts are not switched on yet."}
         </p>
       </Card>
+
+      <SignalsCard onBalance={ov.refresh} />
 
       <Card title="Open positions" right={d.open_positions.length > 0 && <button onClick={closeAll} disabled={busy} className="text-xs text-down underline">Close all</button>}>
         {d.open_positions.length === 0 ? <p className="text-sm text-muted">No open positions.</p> : (

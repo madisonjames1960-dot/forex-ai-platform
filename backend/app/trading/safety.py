@@ -34,7 +34,7 @@ def _alert(db: Session, key: str, title: str, body: str) -> None:
 def close_position(db: Session, p: Position, reason: str, quotes: dict, now: datetime) -> Position:
     """Close one open trade at the market. Raises on failure (caller decides whether to go on)."""
     from app.brokers.service import TITLES, is_real, kind_of
-    from app.execution.broker import PaperBroker
+    from app.execution.broker import PaperBroker, SignalBroker
     from app.execution.oanda_broker import BrokerError
     from app.core.config import get_settings
     if is_real(p.broker):
@@ -53,7 +53,10 @@ def close_position(db: Session, p: Position, reason: str, quotes: dict, now: dat
     q = quotes.get(p.instrument)
     if not q:
         raise LookupError(f"No live price for {p.instrument}; cannot close safely right now.")
-    broker = PaperBroker(db, get_settings().paper_slippage_pips)
+    if p.broker == "signals":
+        broker = SignalBroker(db)
+    else:
+        broker = PaperBroker(db, get_settings().paper_slippage_pips)
     slip = broker.slippage_pips * (0.01 if p.instrument.endswith("JPY") else 0.0001)
     price = (q["bid"] - slip) if p.direction == 1 else (q["ask"] + slip)
     broker.close(p, price, reason, now)

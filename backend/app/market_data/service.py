@@ -91,9 +91,11 @@ def broker_feed(db: Session):
         from app.brokers import service as brokers
         from app.market_data import specs
         from app.trading import state as st
-        if st.system_state(db).broker == "paper":
-            return None, []
-        acct = brokers.active_account(db)
+        name = st.system_state(db).broker
+        if name in brokers.SIMULATED:  # no trading account in use: borrow prices from a connected Capital.com/MetaTrader one
+            acct = brokers.price_account(db)
+        else:
+            acct = brokers.active_account(db)
         if acct is None or time.monotonic() - _feed_failed.get(acct.id, -1e9) < 60:
             return None, []
         if acct.kind not in ("capital", "metaapi"):  # brokers whose own prices this platform can read

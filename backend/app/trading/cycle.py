@@ -16,7 +16,7 @@ from app.analysis.indicators import bars_to_frame
 from app.calendar import service as calendar
 from app.core.config import get_settings
 from app.db.models import Decision, EquitySnapshot, Position, StrategyDeployment
-from app.execution.broker import PaperBroker
+from app.execution.broker import PaperBroker, SignalBroker
 from app.execution.oanda_broker import BrokerError, BrokerRejected, BrokerUncertain, RealBroker
 from app.market_data import service as market
 from app.market_data.base import ProviderError
@@ -42,8 +42,11 @@ def make_broker(db: Session):
     """The broker chosen in system_state: simulated, or the user's broker account (demo or real money)."""
     from app.brokers.service import current_broker, is_real
     s = get_settings()
-    if is_real(st.system_state(db).broker):
+    name = st.system_state(db).broker
+    if is_real(name):
         return current_broker(db)
+    if name == "signals":
+        return SignalBroker(db)
     return PaperBroker(db, s.paper_slippage_pips)
 
 
@@ -114,8 +117,9 @@ def manage_broker_positions(db: Session, broker, now: datetime) -> list[str]:
 
 
 def manage_positions(db: Session, broker: PaperBroker, quotes: dict, now: datetime) -> list[str]:
+    """Simulated positions (paper, and signals followed at live prices): stop, target and time exit."""
     notes = []
-    for pos in db.scalars(select(Position).where(Position.status == "open", Position.broker == "paper")).all():
+    for pos in db.scalars(select(Position).where(Position.status == "open", Position.broker == broker.name)).all():
         q = quotes.get(pos.instrument)
         if not q or q.get("stale"):
             notes.append(f"{pos.instrument}: no fresh price, position held without checks this cycle.")
@@ -370,6 +374,9 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                 continue
         if isinstance(broker, RealBroker):  # short id, letters/digits/dash only, stable per bar
             coid = f"fxai-{dep.id}-{int(bar_time.timestamp())}"
+        elif isinstance(broker, SignalBroker):
+            from app.core.tenant import current_user_id
+            coid = f"signal:{current_user_id(db) or 0}:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
         else:
             from app.core.tenant import current_user_id  # per user: two users may trade the same strategy and pair
             coid = f"paper:{current_user_id(db) or 0}:{dep.strategy}:{dep.instrument}:{bar_time.isoformat()}"
@@ -391,7 +398,8 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
             _record(db, dep, bar_time, sig, "broker_rejected", f"Risk engine approved; broker error: {e}{note}", proposal,
                     result.checks, None, ai_dec, ai_rec)
             continue
-        fill_note = " Filled (simulated)." if pos.simulated else f" Filled at {broker.title}{' (REAL MONEY)' if broker.live else ' demo'}: trade {pos.broker_trade_id} at {float(pos.entry_price)}."
+        fill_note = (" Signal sent: you place this trade yourself." if isinstance(broker, SignalBroker)
+                     else " Filled (simulated).") if pos.simulated else f" Filled at {broker.title}{' (REAL MONEY)' if broker.live else ' demo'}: trade {pos.broker_trade_id} at {float(pos.entry_price)}."
         _record(db, dep, bar_time, sig, "approved", result.summary() + fill_note + note, proposal,
                 result.checks, pos.id, ai_dec, ai_rec)
     return notes
@@ -400,7 +408,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
 def snapshot(db: Session, quotes: dict, now: datetime, force: bool = False, summary=None) -> dict:
     _, info = st.account_state(db, quotes, now, summary)
     broker = st.system_state(db).broker
-    if broker != "paper" and summary is None:
+    if broker not in ("paper", "signals") and summary is None:
         return info  # no trustworthy broker numbers this cycle: do not store a snapshot
     last = db.scalar(select(EquitySnapshot).where(EquitySnapshot.broker == broker).order_by(EquitySnapshot.time.desc()).limit(1))
     if force or last is None or now - last.time >= timedelta(minutes=5):
@@ -418,6 +426,9 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
     paper = PaperBroker(db, get_settings().paper_slippage_pips)
     notes += manage_positions(db, paper, quotes, now)  # leftover simulated positions are always managed
     notes += manage_trades(db, paper, quotes, now, "paper")
+    signals = SignalBroker(db)
+    notes += manage_positions(db, signals, quotes, now)  # signals are followed to their stop or target
+    notes += manage_trades(db, signals, quotes, now, "signals")
     try:
         broker = make_broker(db)
     except BrokerError as e:

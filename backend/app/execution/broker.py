@@ -38,6 +38,9 @@ class Broker(ABC):
 class PaperBroker(Broker):
     """Fills at the live ask (buys) or bid (sells) plus slippage. Every fill is labelled simulated."""
     simulated = True
+    name = "paper"
+    title = "Paper"
+    live = False
 
     def __init__(self, db: Session, slippage_pips: float = 0.5):
         self.db, self.slippage_pips = db, slippage_pips
@@ -56,7 +59,7 @@ class PaperBroker(Broker):
         except OrderBlocked as e:
             from app.execution.oanda_broker import BrokerRejected
             raise BrokerRejected(f"Blocked before sending: {e}")
-        pos = Position(client_order_id=client_order_id, simulated=True, strategy=meta["strategy"], version=meta["version"],
+        pos = Position(client_order_id=client_order_id, simulated=True, broker=self.name, strategy=meta["strategy"], version=meta["version"],
                        instrument=instrument, direction=direction, units=units, entry_price=price, stop=stop, target=target,
                        risk_usd=round(units * per_unit, 2), max_hours=meta.get("max_hours"), entry_spread=spread,
                        reason=meta.get("reason", ""), status="open", opened_at=now, checked_until=now,
@@ -79,11 +82,14 @@ class PaperBroker(Broker):
         pos.r = round(pnl / float(pos.risk_usd), 3) if float(pos.risk_usd) > 0 else 0
         exit_cost = usd(pos.instrument, (float(pos.entry_spread) / 2 + self.slippage_pips * pip_size(pos.instrument)) * pos.units, price)
         pos.cost_usd = round(float(pos.cost_usd) + exit_cost, 2)
-        from app.trading.state import paper_account
-        acct = paper_account(self.db)
-        acct.balance = round(float(acct.balance) + leg, 2)
+        self._credit(leg)
         self.db.commit()
         return pos
+
+    def _credit(self, amount: float) -> None:
+        from app.trading.state import paper_account
+        acct = paper_account(self.db)
+        acct.balance = round(float(acct.balance) + amount, 2)
 
     def move_stop(self, pos, new_stop):
         pos.stop = new_stop
@@ -98,8 +104,23 @@ class PaperBroker(Broker):
         pos.units -= units
         pos.partial_pnl_usd = round(float(pos.partial_pnl_usd or 0) + pnl, 2)
         pos.cost_usd = round(float(pos.cost_usd) + cost, 2)
-        from app.trading.state import paper_account
-        acct = paper_account(self.db)
-        acct.balance = round(float(acct.balance) + pnl, 2)
+        self._credit(pnl)
         self.db.commit()
         return pnl
+
+
+class SignalBroker(PaperBroker):
+    """Signals only: nothing is sent anywhere. Each approved trade becomes a signal the user can place by hand at their
+    own broker. The platform follows it at live prices (entry at the live ask/bid, its own stop and target) so results,
+    loss limits and strategy checks stay up to date. The paper account is never touched."""
+    name = "signals"
+    title = "Signals"
+
+    def __init__(self, db: Session):
+        super().__init__(db, 0.0)
+
+    def _credit(self, amount: float) -> None:
+        pass  # results count against the user's own balance (risk settings), not the paper account
+
+    def close_part(self, pos, units, price, now):
+        return 0.0  # a signal is one trade placed by hand: no part closes to copy, only stop moves (sent as alerts)

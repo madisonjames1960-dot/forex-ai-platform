@@ -36,7 +36,7 @@ def pair(instrument: str) -> str:
 
 def source_of_broker(broker: str | None) -> str:
     """Position.broker -> one of 'paper', 'practice', 'real'."""
-    if not broker or broker == "paper":
+    if not broker or broker in ("paper", "signals"):  # signals are followed at live prices like paper trades
         return "paper"
     return "real" if broker.endswith("_live") else "practice"
 

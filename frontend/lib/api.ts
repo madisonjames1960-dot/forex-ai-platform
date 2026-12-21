@@ -206,6 +206,10 @@ export type PositionRow = { id: number; simulated: boolean; broker: string; brok
   opened_at: string; closed_at: string | null; exit_price: number | null; exit_reason: string | null; pnl_usd: number | null;
   r: number | null; mfe_pips: number; mae_pips: number; cost_usd: number; unrealised_usd?: number | null;
   initial_stop?: number | null; partial_pnl_usd?: number; manage_note?: string | null };
+export type SignalRow = PositionRow & { side: "Buy" | "Sell"; pair: string; lots: number; valid_until: string;
+  dont_enter_beyond: number; price_now: number | null; state: "fresh" | "moved" | "running" | "closed"; stop_moved: boolean;
+  action: "took" | "skipped" | null };
+export type SignalList = { on: boolean; balance: number | null; valid_minutes: number; items: SignalRow[] };
 export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
   ai_review: "off" | "advisory" | "veto";
   params: Record<string, number>; backtest_run_id: number; last_bar_time: string | null };
@@ -273,7 +277,7 @@ export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server
 // "oanda_live" -> { title: "OANDA", live: true }. Paper -> null.
 const BROKER_TITLES: Record<string, string> = { oanda: "OANDA", ctrader: "cTrader", metaapi: "MetaTrader" };
 export function brokerInfo(name: string | null | undefined): { title: string; live: boolean } | null {
-  if (!name || name === "paper") return null;
+  if (!name || name === "paper" || name === "signals") return null;
   const i = name.lastIndexOf("_");
   return { title: BROKER_TITLES[name.slice(0, i)] ?? name.slice(0, i), live: name.slice(i + 1) === "live" };
 }

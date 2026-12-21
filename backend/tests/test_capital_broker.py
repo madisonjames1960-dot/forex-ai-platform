@@ -378,11 +378,12 @@ def test_gold_uses_capital_prices_when_the_data_account_has_none(client, auth, d
     from app.market_data import service
     c = service.get_candles(db, "XAU_USD", "H1", 10)
     assert c["live"] and c["source"] == "capital_practice" and len(c["candles"]) == 10 and c["candles"][-1]["open"] == 2650.2 + 29
-    # a paper-trading user has no broker prices
+    # paper trading still borrows gold prices from the connected Capital.com account (prices only, no orders)
     assert client.post("/api/system/new-trades", headers=auth, json={"on": False}).status_code == 200
     assert client.post("/api/system/broker", headers=auth, json={"broker": "paper"}).status_code == 200
     service.clear_quote_cache()
-    assert "XAU_USD" not in {p["instrument"] for p in client.get("/api/market/prices", headers=auth).json()["prices"]}
+    prices = {p["instrument"]: p for p in client.get("/api/market/prices", headers=auth).json()["prices"]}
+    assert prices["XAU_USD"]["source"] == "Capital.com"
     assert a["id"]
 
 
