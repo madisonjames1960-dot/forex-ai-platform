@@ -30,9 +30,9 @@ def instruments(db: Session = Depends(get_db), _: User = Depends(get_current_use
 
 
 @router.get("/prices")
-def prices(_: User = Depends(get_current_user)):
+def prices(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     try:
-        return service.get_prices()
+        return service.get_prices_for(db)
     except ProviderError as e:
         raise _provider_http_error(e)
 
@@ -92,7 +92,7 @@ def watchlist(db: Session = Depends(get_db), _: User = Depends(get_current_user)
             raise _provider_http_error(e)
         rows = [_watch_cache[i][1] for i in mine if i in _watch_cache]
     try:
-        prices = {p["instrument"]: p for p in service.get_prices()["prices"]}
+        prices = {p["instrument"]: p for p in service.get_prices_for(db)["prices"]}
     except ProviderError as e:
         raise _provider_http_error(e)
     out = []
@@ -123,16 +123,17 @@ def _instrument_rows(db: Session) -> dict:
     broker_rows = specs.stored(db, f"account:{acct.id}") if acct else {}
     mine = set(chosen(db))
     passed, live = _trade_readiness(db)
+    feed_extra = set(service.broker_feed(db)[1])
     out = []
     for sym, ins in CATALOGUE.items():
         b = broker_rows.get(sym)
         sv = server.get(sym)
-        priced = sv.available if sv else sym in MAJORS
         broker_ok = None if not acct or not b else b.available
+        priced = (sv.available if sv else sym in MAJORS) or (sym in feed_extra)
         out.append({"instrument": sym, "name": display_name(sym), "kind": ins.kind, "kind_label": KINDS[ins.kind],
                     "enabled": sym in mine, "pip": ins.pip, "typical_spread_pips": ins.typical_spread_pips,
                     "max_spread_pips": ins.max_spread_pips, "broker_dependent": ins.broker_dependent,
-                    "priced": priced,
+                    "priced": priced, "price_source": "data" if (sv.available if sv else sym in MAJORS) else ("broker" if priced else None),
                     "broker": None if not acct else ({"available": b.available, "symbol": b.broker_symbol, "specs": b.specs,
                                                       "checked_at": b.refreshed_at.isoformat()} if b else None),
                     "passed_strategies": passed.get(sym, 0), "bot_on": live.get(sym, 0),
@@ -168,7 +169,9 @@ def _trade_status(chosen: bool, priced: bool, broker_ok: bool | None, broker_lab
                   passed: int, bot_on: int) -> dict:
     """The one plain reason a pair can or can't be traded by the bot right now (first blocker wins)."""
     if not priced:
-        return {"status": "no_prices", "reason": "The platform's price feed doesn't offer this one, so it can't be watched or traded."}
+        return {"status": "no_prices", "reason": "Neither the platform's price feed nor your broker account in use offers "
+                                                 "this one, so it can't be watched or traded. If another broker of yours "
+                                                 "has it (Capital.com or MetaTrader), pick that account on the Trading page."}
     if broker_ok is False:
         return {"status": "broker", "reason": f"{broker_label or 'Your broker'} doesn't offer this one."}
     if not chosen:

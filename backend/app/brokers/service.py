@@ -221,7 +221,7 @@ def connect_metaapi(db: Session, environment: str, login: str, password: str, se
     prov = provisioning or MetaApiProvisioning(cfg.metaapi_token)
     try:
         acct = prov.create(login=login, password=password, server=server, platform=platform,
-                           name=f"fxai user {current_user_id(db)} {login}")
+                           name=f"fxai user {current_user_id(db)} {login}", key=str(current_user_id(db)))
     except BrokerRejected as e:
         raise BrokerSetupError(str(e), 400)
     except BrokerError as e:
@@ -229,7 +229,13 @@ def connect_metaapi(db: Session, environment: str, login: str, password: str, se
     meta_id = str(acct.get("id") or "")
     if not re.match(r"^[A-Za-z0-9-]{8,60}$", meta_id):
         raise BrokerSetupError("MetaApi gave an unexpected answer. Try again.", 502)
-    region = acct.get("region") or "new-york"
+    region = acct.get("region")
+    if not region:  # the create answer may leave it out: ask MetaApi where it put the account
+        try:
+            region = prov.get(meta_id).get("region")
+        except BrokerError:
+            region = None
+    region = region or "new-york"
     row = db.scalar(select(BrokerAccount).where(BrokerAccount.kind == "metaapi", BrokerAccount.account_id == meta_id))
     if row is None:
         row = BrokerAccount(kind="metaapi", environment=environment, account_id=meta_id)

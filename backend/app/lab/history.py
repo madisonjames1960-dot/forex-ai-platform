@@ -21,12 +21,14 @@ def coverage(db: Session) -> list[dict]:
 
 def sync(ctx, db: Session, instruments: list[str], timeframe: str, years: float) -> dict:
     """Download history for each pair, resuming from what is already stored."""
-    adapter = market.get_adapter()
+    market.get_adapter()  # the platform's data account must be set up
     end = datetime.now(timezone.utc)
     want_start = end - timedelta(days=365 * years)
     total = len(instruments)
     summary = dict(ctx.partial.get("saved", {})) if hasattr(ctx, "partial") else {}
     for n, inst in enumerate(instruments):
+        adapter = market.adapter_for(db, inst)  # the user's own broker for what only it offers
+        page = getattr(adapter, "page_size", PAGE)
         first, last, with_spread = db.execute(
             select(func.min(Candle.time), func.max(Candle.time), func.count(Candle.spread))
             .where(Candle.instrument == inst, Candle.granularity == timeframe)).one()
@@ -34,18 +36,18 @@ def sync(ctx, db: Session, instruments: list[str], timeframe: str, years: float)
         start = last if first and with_spread and first <= want_start + timedelta(days=7) else want_start
         include_first, cursor, saved = True, start, int(summary.get(inst, 0))
         while cursor < end:
-            bars = adapter.get_candles_page(inst, timeframe, cursor, PAGE, include_first)
+            bars = adapter.get_candles_page(inst, timeframe, cursor, page, include_first)
             bars = [b for b in bars if b.complete]
             if not bars:
                 break
-            market.store_bars(db, inst, timeframe, bars, adapter.name)
+            market.store_bars(db, inst, timeframe, bars, getattr(adapter, "name", "broker")[:20])
             saved += len(bars)
             if bars[-1].time <= cursor:
                 break
             cursor, include_first = bars[-1].time, False
             done = (cursor - want_start) / (end - want_start)
             ctx.progress((n + min(done, 1.0)) / total, f"{inst.replace('_', '/')}: {saved} candles saved")
-            if len(bars) < PAGE - 1:
+            if len(bars) < page - 1 and not hasattr(adapter, "feed_key"):
                 break
             if hasattr(ctx, "checkpoint"):  # serverless: pause between pages if the slice is nearly over
                 summary[inst] = saved

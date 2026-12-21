@@ -2,7 +2,8 @@
 rounded down, never two orders for one signal (Capital.com has no client order id), closes from its history,
 session reuse, real money only with the same unlock as every other broker."""
 import json
-from datetime import timedelta
+from decimal import Decimal
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -36,6 +37,7 @@ class MockCapital:
         self.expire_once = False
         self.offered = {"EURUSD", "GBPUSD", "USDJPY", "GOLD", "SILVER"}
         self.current = "111"
+        self.price_calls = []
 
     def market(self, epic):
         gold = epic in ("GOLD", "SILVER")
@@ -74,7 +76,23 @@ class MockCapital:
                  "balance": {"balance": 500, "deposit": 0, "profitLoss": 0, "available": 500}}]})
         if path == "/markets":
             epics = req.url.params.get("epics", "").split(",")
-            return httpx.Response(200, json={"markets": [{"epic": e, "marketStatus": "TRADEABLE"} for e in epics if e in self.offered]})
+            now_s = iso(datetime.now(timezone.utc))
+            return httpx.Response(200, json={"markets": [{"epic": e, "marketStatus": "TRADEABLE", "bid": 2650.1 if e == "GOLD" else 1.1,
+                                                          "offer": 2650.4 if e == "GOLD" else 1.1001, "updateTimeUTC": now_s}
+                                                         for e in epics if e in self.offered]})
+        if path.startswith("/prices/"):
+            self.price_calls.append(dict(req.url.params))
+            start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+            rows = []
+            for k in range(30):
+                t = start + timedelta(hours=k)
+                rows.append({"snapshotTimeUTC": iso(t), "openPrice": {"bid": 2650 + k, "ask": 2650.4 + k},
+                             "highPrice": {"bid": 2652 + k, "ask": 2652.4 + k}, "lowPrice": {"bid": 2649 + k, "ask": 2649.4 + k},
+                             "closePrice": {"bid": 2651 + k, "ask": 2651.4 + k}, "lastTradedVolume": 10})
+            frm = req.url.params.get("from")
+            if frm:
+                rows = [r for r in rows if r["snapshotTimeUTC"] >= frm and r["snapshotTimeUTC"] <= req.url.params["to"]]
+            return httpx.Response(200, json={"prices": rows[-int(req.url.params.get("max", 10)):]})
         if path.startswith("/markets/"):
             epic = path.rsplit("/", 1)[1]
             return httpx.Response(200, json=self.market(epic)) if epic in self.offered else httpx.Response(404, json={"errorCode": "error.not-found.epic"})
@@ -341,3 +359,46 @@ def test_live_needs_server_switch_and_unlock(client, auth, db, cap, monkeypatch)
     assert r.status_code == 403 and "Turn it on" in r.json()["detail"]
     r = client.post("/api/system/broker", headers=auth, json={"broker": "capital_practice", "account": a["id"]})
     assert r.status_code == 409
+
+
+def test_gold_uses_capital_prices_when_the_data_account_has_none(client, auth, db, fake, cap):
+    """Each account uses its own broker's prices for what the platform's OANDA data account doesn't offer."""
+    a = start(client, auth, db)
+    assert client.post("/api/market/catalogue/refresh", headers=auth).status_code == 200
+    rows = {x["instrument"]: x for x in client.get("/api/market/catalogue", headers=auth).json()["instruments"]}
+    assert rows["XAU_USD"]["priced"] is True and rows["XAU_USD"]["price_source"] == "broker"
+    assert rows["EUR_USD"]["price_source"] == "data"  # what the data account prices keeps its source
+    assert rows["USD_ZAR"]["status"] == "no_prices"  # neither offers it
+    client.put("/api/market/catalogue", headers=auth, json={"enabled": ["EUR_USD", "XAU_USD"]})
+    prices = {p["instrument"]: p for p in client.get("/api/market/prices", headers=auth).json()["prices"]}
+    assert prices["XAU_USD"]["bid"] == 2650.1 and prices["XAU_USD"]["source"] == "Capital.com"
+    assert prices["EUR_USD"]["bid"] == pytest.approx(fake.bid)  # still from the data account
+    names = [x["instrument"] for x in client.get("/api/market/instruments", headers=auth).json()["instruments"]]
+    assert names == ["EUR_USD", "XAU_USD"]
+    from app.market_data import service
+    c = service.get_candles(db, "XAU_USD", "H1", 10)
+    assert c["live"] and c["source"] == "capital_practice" and len(c["candles"]) == 10 and c["candles"][-1]["open"] == 2650.2 + 29
+    # a paper-trading user has no broker prices
+    assert client.post("/api/system/new-trades", headers=auth, json={"on": False}).status_code == 200
+    assert client.post("/api/system/broker", headers=auth, json={"broker": "paper"}).status_code == 200
+    service.clear_quote_cache()
+    assert "XAU_USD" not in {p["instrument"] for p in client.get("/api/market/prices", headers=auth).json()["prices"]}
+    assert a["id"]
+
+
+def test_lab_history_for_gold_comes_from_capital(client, auth, db, fake, cap):
+    start(client, auth, db)
+    from app.lab import history
+    from app.market_data import service
+    from app.db.models import Candle
+
+    class Ctx:
+        partial = {}
+
+        def progress(self, *a):
+            pass
+    service.clear_quote_cache()
+    out = history.sync(Ctx(), db, ["XAU_USD"], "H1", 0.5)
+    n = db.scalar(text("SELECT count(*) FROM candles WHERE instrument = 'XAU_USD' AND source = 'capital_practice'"))
+    assert out["saved"]["XAU_USD"] == n and n >= 29 and all("from" in c for c in cap.price_calls)
+    assert float(db.scalar(select(Candle).where(Candle.instrument == "XAU_USD").order_by(Candle.time)).spread) == pytest.approx(0.4)

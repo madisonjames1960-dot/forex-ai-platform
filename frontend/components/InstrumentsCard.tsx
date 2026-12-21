@@ -7,7 +7,7 @@ type Row = {
   instrument: string; name: string; kind: string; kind_label: string; enabled: boolean; pip: number;
   typical_spread_pips: number; max_spread_pips: number; broker_dependent: boolean; priced: boolean;
   status: "no_prices" | "broker" | "off" | "trading" | "ready" | "needs_lab"; reason: string;
-  passed_strategies: number; bot_on: number;
+  passed_strategies: number; bot_on: number; price_source: "data" | "broker" | null;
   broker: null | { available: boolean; symbol: string | null; checked_at: string;
     specs: { min_units?: number; unit_step?: number; contract_size?: number; margin_rate?: number; source?: string } };
 };
@@ -80,6 +80,7 @@ export default function InstrumentsCard() {
             <div className="rounded-xl bg-panel-2 p-3 text-xs text-muted">
               <p className="font-medium text-text">{x.name}</p>
               <p className="text-ink">{x.reason}</p>
+              {x.price_source === "broker" && <p>Prices for this one come from {d.active_account ?? "your broker"}, because the platform&apos;s own price feed doesn&apos;t offer it.</p>}
               <p>Pip {x.pip} · typical spread {x.typical_spread_pips} pips · trades blocked above {x.max_spread_pips} pips{x.kind === "exotic" ? " · wide spreads, try on demo first" : ""}</p>
               {s ? <p>{s.source}: smallest size {s.min_units} units, step {s.unit_step}{s.contract_size ? `, 1 lot = ${s.contract_size} units` : ""}{s.margin_rate ? `, margin ${(s.margin_rate * 100).toFixed(1)}%` : ""}</p>
                 : <p>{x.priced ? "Broker specs not read yet (press Refresh)." : "Not offered by the data account."}</p>}

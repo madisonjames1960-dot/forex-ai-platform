@@ -28,7 +28,8 @@ from sqlalchemy.orm import Session
 from app.db.models import Position
 from app.execution.oanda_broker import AccountSummary, BrokerError, BrokerRejected, BrokerUncertain, RealBroker
 from app.market_data.adapters.oanda import parse_time
-from app.market_data.instruments import CATALOGUE
+from app.market_data.base import Bar, Quote
+from app.market_data.instruments import CATALOGUE, TIMEFRAMES
 
 HOSTS = {"practice": "https://demo-api-capital.backend-capital.com",
          "live": "https://api-capital.backend-capital.com"}
@@ -36,6 +37,8 @@ SPECIAL_EPICS = {"XAU_USD": "GOLD", "XAG_USD": "SILVER", "BTC_USD": "BTCUSD"}
 EPIC_RE = re.compile(r"^[A-Z0-9._-]{2,40}$")
 SESSION_REUSE = 8 * 60  # Capital.com ends a session after 10 minutes without use
 CLIENT_TS_RE = re.compile(r"-(\d{9,11})$")
+RESOLUTIONS = {"M1": "MINUTE", "M5": "MINUTE_5", "M15": "MINUTE_15", "M30": "MINUTE_30", "H1": "HOUR",
+               "H4": "HOUR_4", "D": "DAY", "W": "WEEK"}
 
 _sessions: dict[str, tuple[str, str, float]] = {}  # key -> (CST, X-SECURITY-TOKEN, last used)
 _lock = threading.Lock()
@@ -451,3 +454,59 @@ class CapitalBroker(RealBroker):
             pnl = usd(pos.instrument, (level - float(pos.entry_price)) * pos.direction * pos.units, level)
         self._record_close(pos, level, pnl, reason or self.close_reason(pos, level), when or datetime.now(timezone.utc), 0.0)
         return pos
+
+
+    # ---------- prices (used for instruments the platform's own data account doesn't price) ----------
+    page_size = 1000
+
+    def get_quotes(self, instruments: list[str]) -> list[Quote]:
+        out = []
+        known = [i for i in instruments if i in CATALOGUE]
+        for k in range(0, len(known), 50):
+            rows = self._get("/markets", params={"epics": ",".join(epic_for(i) for i in known[k:k + 50])}).get("markets", [])
+            for m in rows:
+                inst = instrument_for(str(m.get("epic") or ""))
+                bid, ask = _num(m.get("bid")), _num(m.get("offer"))
+                if not inst or bid is None or ask is None:
+                    continue
+                out.append(Quote(inst, _utc(m.get("updateTimeUTC")) or datetime.now(timezone.utc), bid, ask,
+                                 str(m.get("marketStatus") or "") == "TRADEABLE"))
+        return out
+
+    def _bars(self, rows: list[dict], granularity: str) -> list[Bar]:
+        step, now, bars = TIMEFRAMES[granularity], datetime.now(timezone.utc), []
+        for p in rows:
+            t = _utc(p.get("snapshotTimeUTC"))
+            o, h, lo, c = (p.get(k) or {} for k in ("openPrice", "highPrice", "lowPrice", "closePrice"))
+            mids = [((_num(x.get("bid")) or 0) + (_num(x.get("ask")) or 0)) / 2 for x in (o, h, lo, c)]
+            if t is None or not all(mids):
+                continue
+            spread = (_num(o.get("ask")) or 0) - (_num(o.get("bid")) or 0)
+            bars.append(Bar(t, mids[0], mids[1], mids[2], mids[3], int(p.get("lastTradedVolume") or 0),
+                            t + step <= now, spread if spread >= 0 else None))
+        return sorted(bars, key=lambda b: b.time)
+
+    def get_candles(self, instrument: str, granularity: str, count: int) -> list[Bar]:
+        r = self._get(f"/prices/{epic_for(instrument)}", params={"resolution": RESOLUTIONS[granularity],
+                                                                  "max": min(max(count, 1), 1000)})
+        return self._bars(r.get("prices", []), granularity)[-count:]
+
+    def get_candles_page(self, instrument: str, granularity: str, start: datetime, count: int = 1000,
+                         include_first: bool = True) -> list[Bar]:
+        """History from `start` forwards. Empty stretches (before the broker's history begins) are skipped."""
+        step, now = TIMEFRAMES[granularity], datetime.now(timezone.utc)
+        frm = start
+        while frm < now:
+            to = min(frm + step * min(count, 1000), now)
+            r = self._get(f"/prices/{epic_for(instrument)}", params={
+                "resolution": RESOLUTIONS[granularity], "max": 1000,
+                "from": frm.strftime("%Y-%m-%dT%H:%M:%S"), "to": to.strftime("%Y-%m-%dT%H:%M:%S")})
+            bars = [b for b in self._bars(r.get("prices", []), granularity)
+                    if b.time > start or (include_first and b.time == start)]
+            if bars:
+                return bars
+            frm = to
+        return []
+
+    def test_connection(self) -> dict:
+        return {"ok": True, "account": self.summary().currency}

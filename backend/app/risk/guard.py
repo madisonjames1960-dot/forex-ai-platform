@@ -27,7 +27,7 @@ def check_order(db: Session, instrument: str, units: int, risk_usd: float, quote
         raise OrderBlocked("Order size is zero.")
     if quotes is None:
         from app.trading.cycle import _quotes
-        quotes = _quotes()[0]
+        quotes = _quotes(db)[0]
     acct, _ = st.account_state(db, quotes, now)
     lim = st.limits(st.risk_settings(db))
     day_limit = acct.day_start_equity * lim.max_daily_loss_pct / 100

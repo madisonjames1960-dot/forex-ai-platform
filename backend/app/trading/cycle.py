@@ -30,9 +30,10 @@ log = logging.getLogger("trading")
 M5 = timedelta(minutes=5)
 
 
-def _quotes() -> tuple[dict, str | None]:
+def _quotes(db: Session | None = None) -> tuple[dict, str | None]:
+    """Live prices for the signed-in user (with db: plus their own broker's prices for what only it offers)."""
     try:
-        return {p["instrument"]: p for p in market.get_prices()["prices"]}, None
+        return {p["instrument"]: p for p in market.get_prices_for(db)["prices"]}, None
     except ProviderError as e:
         return {}, str(e)
 
@@ -411,7 +412,7 @@ def snapshot(db: Session, quotes: dict, now: datetime, force: bool = False, summ
 
 def run_cycle(db: Session, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
-    quotes, err = _quotes()
+    quotes, err = _quotes(db)
     notes = [f"Prices unavailable: {err}"] if err else []
     calendar.refresh(db, now)
     paper = PaperBroker(db, get_settings().paper_slippage_pips)

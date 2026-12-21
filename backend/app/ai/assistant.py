@@ -105,9 +105,9 @@ TOOLS = [
 ]
 
 
-def _quotes():
+def _quotes(db=None):
     from app.trading.cycle import _quotes
-    return _quotes()[0]
+    return _quotes(db)[0]
 
 
 NEEDS = {
@@ -167,11 +167,11 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
                     "runner_note": s.runner_message, "phase": PHASE}
         if name == "get_account":
             from app.intel.plain import SOURCES, source_of_broker
-            _, info = st.account_state(db, _quotes(), now)
+            _, info = st.account_state(db, _quotes(db), now)
             return info | {"money": SOURCES[source_of_broker(info.get("broker"))]}
         if name == "get_open_positions":
             from app.trading.routes import _pos
-            q = _quotes()
+            q = _quotes(db)
             return {"positions": [_pos(p, q) for p in db.scalars(select(Position).where(Position.status == "open")).all()]}
         if name == "get_recent_trades":
             from app.trading.routes import _pos
@@ -197,7 +197,7 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
             if inst not in MAJORS:
                 return {"error": f"Unknown pair {inst}"}
             a = analyse_instrument(db, inst)
-            prices = _quotes()
+            prices = _quotes(db)
             cond = conditions.evaluate(inst, prices.get(inst), a, cal.event_risk(db, inst.split("_"), now), now)
             from app.analysis import scanner
             return {"summary": a["summary"], "alignment": a["alignment"], "status": cond["status"],

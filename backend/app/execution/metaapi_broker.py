@@ -6,8 +6,10 @@
 - Volume is rounded DOWN to the broker's lot step, so the real risk is never more than the risk engine allowed.
 The platform owner's MetaApi token (METAAPI_TOKEN) is used; each user's MetaApi account id is stored per user.
 """
+import hashlib
 import re
 import secrets
+import time
 from datetime import datetime, timezone
 from math import floor
 
@@ -19,7 +21,8 @@ from app.db.models import Position
 from app.execution.oanda_broker import (ID_RE, AccountSummary, BrokerError, BrokerRejected, BrokerUncertain,
                                         RealBroker)
 from app.market_data.adapters.oanda import parse_time
-from app.market_data.instruments import CATALOGUE, MAJORS
+from app.market_data.base import Bar, Quote
+from app.market_data.instruments import CATALOGUE, MAJORS, TIMEFRAMES
 
 PROVISIONING = "https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai"
 REGION_RE = re.compile(r"^[a-z0-9-]{2,40}$")
@@ -30,6 +33,15 @@ def client_host(region: str) -> str:
     if not REGION_RE.match(region or ""):
         raise BrokerError("Unknown MetaApi region.")
     return f"https://mt-client-api-v1.{region}.agiliumtrade.ai"
+
+
+def market_data_host(region: str) -> str:
+    if not REGION_RE.match(region or ""):
+        raise BrokerError("Unknown MetaApi region.")
+    return f"https://mt-market-data-client-api-v1.{region}.agiliumtrade.ai"
+
+
+TIMEFRAME_NAMES = {"M1": "1m", "M5": "5m", "M15": "15m", "M30": "30m", "H1": "1h", "H4": "4h", "D": "1d", "W": "1w"}
 
 
 def _err(r: httpx.Response) -> str:
@@ -49,16 +61,33 @@ class MetaApiProvisioning:
         self._c = httpx.Client(base_url=PROVISIONING, timeout=timeout, transport=transport,
                                headers={"auth-token": token, "Content-Type": "application/json"})
 
-    def create(self, *, login: str, password: str, server: str, platform: str, name: str) -> dict:
+    def create(self, *, login: str, password: str, server: str, platform: str, name: str, key: str = "",
+               sleep=None) -> dict:
+        # reliability "regular" = one server instead of two, which keeps the monthly cost down
         body = {"login": login, "password": password, "server": server, "platform": platform, "name": name[:60],
-                "magic": 0, "manualTrades": False}
-        tid = secrets.token_hex(16)  # same id on a retry, so MetaApi never creates the account twice
-        for _ in range(3):
+                "magic": 0, "manualTrades": False, "type": "cloud-g2", "reliability": "regular"}
+        # The same id for the same user, login and server, even when the user presses Connect again, so MetaApi
+        # never creates (and bills) the account twice.
+        # (within the same hour, so the same login can be added again later after being removed)
+        hour = datetime.now(timezone.utc).strftime("%Y%m%d%H")
+        tid = (hashlib.sha256(f"fxai|{key}|{platform}|{login}|{server}|{hour}".encode()).hexdigest()[:32]
+               if key else secrets.token_hex(16))
+        wait = sleep or time.sleep
+        waited = 0.0
+        while True:
             try:
                 r = self._c.post("/users/current/accounts", json=body, headers={"transaction-id": tid})
             except httpx.HTTPError:
                 raise BrokerError("Could not reach MetaApi. Try again.")
-            if r.status_code == 202:
+            if r.status_code == 202:  # MetaApi is still finding the broker's settings: ask again when it says
+                try:
+                    after = min(max(float(r.headers.get("retry-after") or 5), 1.0), 10.0)
+                except ValueError:
+                    after = 5.0
+                if waited + after > 40:
+                    break
+                wait(after)
+                waited += after
                 continue
             if r.status_code in (200, 201):
                 return r.json()
@@ -76,7 +105,8 @@ class MetaApiProvisioning:
             if "E_AUTH" in code + details:
                 raise BrokerRejected("The broker refused that login or password.")
             raise BrokerRejected(f"MetaApi refused the account: {_err(r)}")
-        raise BrokerError("MetaApi is still setting the account up. Try again in a minute.")
+        raise BrokerError("MetaApi is still finding your broker's settings. Press Connect again in a minute "
+                          "(it won't create the account twice).")
 
     def get(self, account_id: str) -> dict:
         try:
@@ -109,6 +139,7 @@ class MetaApiBroker(RealBroker):
         self.live = environment == "live"
         self.name = "metaapi_live" if self.live else "metaapi_practice"
         self.db, self.account_id, self.suffix = db, account_id, suffix or ""
+        self.region, self._transport = region, transport
         self._c = httpx.Client(base_url=client_host(region), timeout=timeout, transport=transport,
                                headers={"auth-token": token, "Content-Type": "application/json"})
         self._spec: dict[str, dict] = {}
@@ -336,3 +367,73 @@ class MetaApiBroker(RealBroker):
         when = parse_time(last["time"]) if last.get("time") else datetime.now(timezone.utc)
         self._record_close(pos, price, pnl, reason or self.close_reason(pos, price), when, 0.0)
         return pos
+
+
+    # ---------- prices (used for instruments the platform's own data account doesn't price) ----------
+    page_size = 1000
+
+    def _md(self) -> httpx.Client:
+        if not hasattr(self, "_mdc"):
+            self._mdc = httpx.Client(base_url=market_data_host(self.region), timeout=self._c.timeout,
+                                     transport=self._transport, headers=dict(self._c.headers))
+        return self._mdc
+
+    def get_quotes(self, instruments: list[str]) -> list[Quote]:
+        out = []
+        for inst in instruments:
+            if inst not in CATALOGUE:
+                continue
+            try:
+                p = self._get(f"/symbols/{self.symbol(inst)}/current-price", params={"keepSubscription": "true"})
+            except BrokerError:
+                continue
+            if p.get("bid") is None or p.get("ask") is None:
+                continue
+            t = parse_time(p["time"]) if p.get("time") else datetime.now(timezone.utc)
+            out.append(Quote(inst, t, float(p["bid"]), float(p["ask"]), True))
+        return out
+
+    def _candles(self, instrument: str, granularity: str, start: datetime | None, limit: int) -> list[Bar]:
+        params = {"limit": min(max(limit, 1), 1000)}
+        if start is not None:
+            params["startTime"] = start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        try:
+            r = self._md().get(f"/users/current/accounts/{self.account_id}/historical-market-data/symbols/"
+                               f"{self.symbol(instrument)}/timeframes/{TIMEFRAME_NAMES[granularity]}/candles", params=params)
+        except httpx.HTTPError:
+            raise BrokerError("Could not reach MetaApi's price history.")
+        if r.status_code == 404:
+            return []
+        if r.status_code >= 400:
+            raise BrokerError(f"MetaApi price history error: {_err(r)}")
+        step, now = TIMEFRAMES[granularity], datetime.now(timezone.utc)
+        digits = int(self.spec(instrument).get("digits") or 5)
+        bars = []
+        for c in r.json() or []:
+            t = parse_time(c["time"])
+            spread = float(c["spread"]) * 10 ** -digits if c.get("spread") is not None else None
+            bars.append(Bar(t, float(c["open"]), float(c["high"]), float(c["low"]), float(c["close"]),
+                            int(c.get("tickVolume") or 0), t + step <= now, spread))
+        return sorted(bars, key=lambda b: b.time)
+
+    def get_candles(self, instrument: str, granularity: str, count: int) -> list[Bar]:
+        return self._candles(instrument, granularity, None, count)[-count:]
+
+    def get_candles_page(self, instrument: str, granularity: str, start: datetime, count: int = 1000,
+                         include_first: bool = True) -> list[Bar]:
+        """History from `start` forwards. MetaApi reads backwards from a time, so ask for the window that ends
+        `count` candles after `start`; skip empty stretches before the broker's history begins."""
+        step, now = TIMEFRAMES[granularity], datetime.now(timezone.utc)
+        n = min(count, 1000)
+        frm = start
+        while frm < now:
+            end = min(frm + step * n, now)
+            bars = [b for b in self._candles(instrument, granularity, end, n)
+                    if b.time > start or (include_first and b.time == start)]
+            if bars:
+                return bars
+            frm = end
+        return []
+
+    def test_connection(self) -> dict:
+        return {"ok": True, "account": self.summary().currency}

@@ -138,7 +138,7 @@ def risk_explain(body: RiskIn, db: Session = Depends(get_db), _: User = Depends(
     except ValueError as e:
         raise HTTPException(422, str(e))
     from app.trading.cycle import _quotes
-    quotes = _quotes()[0]
+    quotes = _quotes(db)[0]
     _, info = st.account_state(db, quotes, datetime.now(timezone.utc))
     price = (quotes.get(inst) or {}).get("mid")
     return explain_risk(equity=info["equity"], risk_pct=body.risk_per_trade_pct, daily_pct=body.max_daily_loss_pct,
@@ -176,7 +176,7 @@ def sources(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     from app.ai import llm
     from app.trading.cycle import _quotes
     now = datetime.now(timezone.utc)
-    quotes, err = _quotes()
+    quotes, err = _quotes(db)
     known = calendar.configured() and calendar.event_risk(db, ["USD"], now)["known"]
     return {"items": [
         {"name": "Live prices", "ok": bool(quotes) and not err, "detail": err or "From the server's OANDA practice account."},

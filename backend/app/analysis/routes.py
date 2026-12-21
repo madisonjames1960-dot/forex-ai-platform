@@ -29,9 +29,9 @@ def _err(e: ProviderError) -> HTTPException:
     return HTTPException(code, {"error": "provider_not_configured" if code == 503 else "provider_error", "message": str(e)})
 
 
-def _prices() -> dict:
+def _prices(db=None) -> dict:
     try:
-        return {p["instrument"]: p for p in market.get_prices()["prices"]}
+        return {p["instrument"]: p for p in market.get_prices_for(db)["prices"]}
     except ProviderError:
         return {}
 
@@ -54,7 +54,7 @@ def scan_all(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         todo = [i for i in mine if not (i in _scan_cache and time.monotonic() - _scan_cache[i][0] < s.analysis_cache_seconds)]
         if todo:
             calendar.refresh(db, now)
-            prices = _prices()
+            prices = _prices(db)
         try:
             for inst in todo:
                 r = _full(db, inst, prices, now)
@@ -101,6 +101,6 @@ def analyse(instrument: str, db: Session = Depends(get_db), _: User = Depends(ge
         raise HTTPException(404, str(e))
     now = datetime.now(timezone.utc)
     try:
-        return {**_full(db, inst, _prices(), now), "disclaimer": DISCLAIMER, "generated_at": now.isoformat()}
+        return {**_full(db, inst, _prices(db), now), "disclaimer": DISCLAIMER, "generated_at": now.isoformat()}
     except ProviderError as e:
         raise _err(e)

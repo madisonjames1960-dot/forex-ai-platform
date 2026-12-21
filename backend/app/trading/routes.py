@@ -62,7 +62,7 @@ def _latest_runs(db: Session) -> dict:
 @router.get("/api/trading/overview")
 def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     now = datetime.now(timezone.utc)
-    quotes, err = _quotes()
+    quotes, err = _quotes(db)
     sysrow = st.system_state(db)
     summary, broker_live_error = None, None
     from app.brokers.service import is_real, label_for
@@ -177,7 +177,7 @@ class CloseIn(BaseModel):
 def _close_at_market(db: Session, positions: list[Position], user: User, reason: str) -> list[dict]:
     """Close the given trades one by one; stops with an error message at a failure (single-trade close)."""
     from app.trading.safety import close_position
-    quotes, err = _quotes()
+    quotes, err = _quotes(db)
     now = datetime.now(timezone.utc)
     done = []
     for p in positions:
@@ -608,7 +608,7 @@ def strategy_switch(body: StrategySwitchIn, db: Session = Depends(get_db), user:
 def risk_usage(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     """How much of each risk limit is used right now (for the risk meter)."""
     now = datetime.now(timezone.utc)
-    quotes, _err = _quotes()
+    quotes, _err = _quotes(db)
     summary = None
     from app.brokers.service import is_real
     if is_real(st.system_state(db).broker):

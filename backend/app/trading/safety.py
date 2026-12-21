@@ -66,7 +66,7 @@ def liquidate_all(db: Session, reason: str, actor: str, quotes: dict | None = No
     now = now or datetime.now(timezone.utc)
     if quotes is None:
         from app.trading.cycle import _quotes
-        quotes = _quotes()[0]
+        quotes = _quotes(db)[0]
     closed, failed = [], []
     for p in db.scalars(select(Position).where(Position.status == "open").order_by(Position.id)).all():
         try:

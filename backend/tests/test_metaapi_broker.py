@@ -31,17 +31,25 @@ class MockMetaApi:
         self.mode = "fill"  # fill | timeout_after_fill | timeout_no_fill | reject
         self.connected = True
         self.symbols = ["EURUSD", "GBPUSD", "USDJPY"]
+        self.tids, self.pending_202 = [], 0
+        self.region_in_create = True
 
     def prov(self, req: httpx.Request):
         if req.method == "POST" and req.url.path == "/users/current/accounts":
             body = json.loads(req.content)
             assert req.headers.get("transaction-id") and req.headers.get("auth-token") == "meta-tok"
+            self.tids.append(req.headers["transaction-id"])
+            if self.pending_202:
+                self.pending_202 -= 1
+                return httpx.Response(202, headers={"retry-after": "3"}, json={})
             if body["server"] == "Nope-Demo":
                 return httpx.Response(400, json={"id": 3, "error": "ValidationError", "message": "bad",
                                                  "details": "E_SRV_NOT_FOUND"})
             self.created.append(body)
-            return httpx.Response(201, json={"id": f"acc-{len(self.created):04d}-abcd", "state": "DEPLOYED",
-                                             "region": "london"})
+            out = {"id": f"acc-{len(self.created):04d}-abcd", "state": "DEPLOYED"}
+            return httpx.Response(201, json=out | ({"region": "london"} if self.region_in_create else {}))
+        if req.method == "GET" and req.url.path.startswith("/users/current/accounts/"):
+            return httpx.Response(200, json={"id": req.url.path.rsplit("/", 1)[1], "region": "london"})
         if req.method == "DELETE":
             self.removed.append(req.url.path.rsplit("/", 1)[1])
             return httpx.Response(204)
@@ -63,7 +71,15 @@ class MockMetaApi:
             return httpx.Response(200, json=p) if p else httpx.Response(404, json={"message": "not found"})
         if path == "symbols":
             return httpx.Response(200, json=self.symbols)
+        if path.startswith("symbols/") and path.endswith("/current-price"):
+            sym = path.split("/")[1]
+            if sym not in self.symbols:
+                return httpx.Response(404, json={"message": "unknown symbol"})
+            return httpx.Response(200, json={"symbol": sym, "bid": 2650.1, "ask": 2650.45,
+                                             "time": iso(datetime.now(timezone.utc))})
         if path.startswith("symbols/") and path.endswith("/specification"):
+            if path.split("/")[1] not in self.symbols:
+                return httpx.Response(404, json={"message": "unknown symbol"})
             return httpx.Response(200, json={"symbol": path.split("/")[1], "contractSize": 100000, "minVolume": 0.01,
                                              "maxVolume": 100, "volumeStep": 0.01, "digits": 5})
         if path.startswith("history-deals/position/"):
@@ -98,6 +114,27 @@ class MockMetaApi:
                                              "orderId": "9"})
         return httpx.Response(404, json={"message": f"unexpected {path}"})
 
+    def md(self, req: httpx.Request):
+        assert req.url.host == "mt-market-data-client-api-v1.london.agiliumtrade.ai"
+        sym = req.url.path.split("/symbols/")[1].split("/")[0]
+        if sym not in self.symbols:
+            return httpx.Response(404, json={"message": "unknown symbol"})
+        assert req.url.path.endswith("/timeframes/1h/candles")
+        end = datetime.fromisoformat(req.url.params["startTime"].replace("Z", "+00:00")) if "startTime" in req.url.params \
+            else datetime(2026, 12, 2, 5, tzinfo=timezone.utc)
+        first = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        out = []
+        for k in range(int(req.url.params["limit"])):
+            t = end - timedelta(hours=k)
+            if t < first:
+                break
+            out.append({"time": iso(t), "open": 2650.0, "high": 2652.0, "low": 2649.0, "close": 2651.0,
+                        "tickVolume": 5, "spread": 35})
+        return httpx.Response(200, json=out)  # newest first, as MetaApi reads backwards
+
+    def route(self, req: httpx.Request):
+        return self.md(req) if req.url.host.startswith("mt-market-data") else self.client(req)
+
     def close_deals(self, p, price, profit, when=None):
         self.deals[p["id"]].append({"id": "d2", "entryType": "DEAL_ENTRY_OUT", "price": price, "volume": p["volume"],
                                     "profit": profit, "swap": -0.2, "commission": -1.5,
@@ -114,10 +151,12 @@ def meta(monkeypatch):
 
     def binit(self, db, token, account_id, region, environment="practice", suffix="", transport=None, timeout=20.0,
               allow_live=False):
-        real_b(self, db, token, account_id, region, environment, suffix, httpx.MockTransport(m.client), timeout, allow_live)
+        real_b(self, db, token, account_id, region, environment, suffix, httpx.MockTransport(m.route), timeout, allow_live)
 
     def pinit(self, token, transport=None, timeout=30.0):
         real_p(self, token, httpx.MockTransport(m.prov), timeout)
+
+    monkeypatch.setattr(mb.time, "sleep", lambda s: m.tids.append(f"slept {s}"))
 
     monkeypatch.setattr(mb.MetaApiBroker, "__init__", binit)
     monkeypatch.setattr(mb.MetaApiProvisioning, "__init__", pinit)
@@ -295,3 +334,41 @@ def test_live_account_needs_unlock(client, auth, db, fake, meta, monkeypatch):
     assert r.status_code == 409  # a real-money account can't be used as a demo
     r = client.post("/api/system/broker", headers=auth, json={"broker": "ctrader_live", "account": a["id"]})
     assert r.status_code == 403  # still locked
+
+
+def test_ready_for_the_key_setup_is_safe_to_retry(client, auth, db, meta):
+    """Adding the MetaApi key is all that's needed: slow broker detection, a missing region and a second press of
+    Connect never make a second (billed) account."""
+    meta.pending_202, meta.region_in_create = 2, False
+    r = connect(client, auth)
+    assert r.status_code == 201, r.text
+    assert "slept 3.0" in meta.tids and len(meta.created) == 1
+    sent = [t for t in meta.tids if not t.startswith("slept")]
+    assert len(set(sent)) == 1  # the same transaction id on every retry
+    assert meta.created[0]["reliability"] == "regular" and meta.created[0]["type"] == "cloud-g2"
+    assert db.scalar(select(BrokerAccount)).extra["region"] == "london"  # read back from MetaApi
+    meta.tids.clear()
+    connect(client, auth)  # pressing Connect again within the hour reuses the same id
+    assert len(set(t for t in meta.tids if not t.startswith("slept"))) == 1 and meta.tids[0] == sent[0]
+
+
+def test_gold_uses_metatrader_prices_when_the_data_account_has_none(client, auth, db, fake, meta):
+    meta.symbols = ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD"]
+    start(client, auth, db, meta)
+    client.post("/api/market/catalogue/refresh", headers=auth)
+    rows = {x["instrument"]: x for x in client.get("/api/market/catalogue", headers=auth).json()["instruments"]}
+    assert rows["XAU_USD"]["price_source"] == "broker" and rows["XAG_USD"]["priced"] is False
+    prices = {p["instrument"]: p for p in client.get("/api/market/prices", headers=auth).json()["prices"]}
+    assert prices["XAU_USD"]["ask"] == 2650.45 and prices["XAU_USD"]["source"] == "MetaTrader"
+    from app.lab import history
+    from app.market_data import service
+    c = service.get_candles(db, "XAU_USD", "H1", 5)
+    assert c["source"] == "metaapi_practice" and [x["time"] for x in c["candles"]] == sorted(x["time"] for x in c["candles"])
+
+    class Ctx:
+        partial = {}
+
+        def progress(self, *a):
+            pass
+    out = history.sync(Ctx(), db, ["XAU_USD"], "H1", 0.5)
+    assert out["saved"]["XAU_USD"] >= 29

@@ -12,7 +12,7 @@ from app.db.models import Candle, DataQualityEvent
 from app.market_data.adapters.oanda import OandaAdapter
 from app.market_data.base import MarketDataAdapter, ProviderNotConfigured
 from app.market_data import rates
-from app.market_data.instruments import MAJORS, TIMEFRAMES, display_name, pip_size
+from app.market_data.instruments import ALL, MAJORS, TIMEFRAMES, display_name, pip_size
 from app.market_data.validation import quote_status, validate_bars
 
 _adapter: MarketDataAdapter | None = None
@@ -49,6 +49,8 @@ _quote_cache = _QuoteCache()
 
 
 def clear_quote_cache() -> None:
+    _feed_cache.clear()
+    _feed_failed.clear()
     with _quote_cache.lock:
         _quote_cache.fetched_at, _quote_cache.data = 0.0, None
     _instr["list"], _instr["at"] = None, 0.0
@@ -72,6 +74,92 @@ def priced_instruments() -> list[str]:
             _instr["list"] = list(MAJORS)
         _instr["at"] = time.monotonic()
     return _instr["list"]
+
+
+# ---------------- the user's own broker as a price source ----------------
+# The platform's OANDA data account prices everything it offers, for everyone. When a user's active broker account
+# offers an instrument that the data account doesn't (gold at some brokers, for example), that user's prices and
+# candles for it come from their own broker. Instruments the data account prices never change source.
+
+_feed_cache: dict[int, tuple[float, list]] = {}  # broker account id -> (time, quotes)
+_feed_failed: dict[int, float] = {}  # broker account id -> time of the last failure (skip for a minute)
+
+
+def broker_feed(db: Session):
+    """(feed, instruments) from the signed-in user's active broker account, or (None, []) if there's none."""
+    try:
+        from app.brokers import service as brokers
+        from app.market_data import specs
+        from app.trading import state as st
+        if st.system_state(db).broker == "paper":
+            return None, []
+        acct = brokers.active_account(db)
+        if acct is None or time.monotonic() - _feed_failed.get(acct.id, -1e9) < 60:
+            return None, []
+        if acct.kind not in ("capital", "metaapi"):  # brokers whose own prices this platform can read
+            return None, []
+        feed = brokers.broker_for_account(db, acct)
+        rows = specs.stored(db, f"account:{acct.id}")
+        if not rows:  # first use of this account: read what it offers (then once a day)
+            rows = specs.discover_account(db, acct.id, feed)
+        have = set(priced_instruments())
+        extra = [i for i, r in rows.items() if r.available and i not in have]
+        if not extra:
+            return None, []
+        feed.feed_key = acct.id
+        return feed, [i for i in ALL if i in extra]
+    except Exception:  # never let the user's broker stop the platform's own prices
+        db.rollback()
+        return None, []
+
+
+def _mark_feed_failed(feed) -> None:
+    _feed_failed[getattr(feed, "feed_key", 0)] = time.monotonic()
+
+
+def get_prices_for(db: Session | None) -> dict:
+    """The platform's prices, plus the user's own broker's prices for instruments only that broker offers."""
+    out = get_prices()
+    if db is None:
+        return out
+    feed, extra = broker_feed(db)
+    if not feed:
+        return out
+    s = get_settings()
+    key = feed.feed_key
+    got = _feed_cache.get(key)
+    if got and time.monotonic() - got[0] < s.price_cache_seconds:
+        quotes = got[1]
+    else:
+        try:
+            quotes = feed.get_quotes(extra)
+        except Exception:
+            _mark_feed_failed(feed)
+            return out
+        _feed_cache[key] = (time.monotonic(), quotes)
+        rates.update(quotes)
+    now = datetime.now(timezone.utc)
+    have = {r["instrument"] for r in out["prices"]}
+    rows = list(out["prices"])
+    for q in quotes:
+        if q.instrument in have:
+            continue
+        st = quote_status(q, now, s.price_stale_seconds)
+        rows.append({"instrument": q.instrument, "name": display_name(q.instrument), "bid": q.bid, "ask": q.ask,
+                     "mid": round((q.bid + q.ask) / 2, 6), "spread_pips": round((q.ask - q.bid) / pip_size(q.instrument), 1),
+                     "time": q.time.isoformat(), "tradeable": q.tradeable, **st,
+                     "quote_usd": rates.quote_usd(q.instrument.split("_")[1]) if q.instrument.split("_")[1] != "USD" else 1.0,
+                     "source": getattr(feed, "title", "your broker")})
+    return out | {"prices": rows}
+
+
+def adapter_for(db: Session | None, instrument: str):
+    """Where this instrument's candles come from for this user: the data account, or their own broker."""
+    if db is not None:
+        feed, extra = broker_feed(db)  # only instruments the data account doesn't price
+        if feed and instrument in extra:
+            return feed
+    return get_adapter()
 
 
 def get_prices() -> dict:
@@ -144,10 +232,15 @@ def get_candles(db: Session, instrument: str, granularity: str, count: int) -> d
     """Fetch fresh candles. If the provider fails, fall back to stored candles and say so clearly."""
     from app.market_data.base import ProviderError
 
-    adapter = get_adapter()  # raises if not configured - we never serve data without a provider set up
+    adapter = adapter_for(db, instrument)  # raises if not configured - we never serve data without a provider set up
     try:
         bars = adapter.get_candles(instrument, granularity, count)
-    except ProviderError as e:
+    except Exception as e:
+        broker = hasattr(adapter, "feed_key")  # the user's own broker
+        if not isinstance(e, ProviderError) and not broker:
+            raise
+        if broker:
+            _mark_feed_failed(adapter)
         cached = _from_db(db, instrument, granularity, count)
         return {"instrument": instrument, "granularity": granularity, "source": "database_cache",
                 "live": False, "warning": f"Live fetch failed: {e} Showing last stored candles.",
@@ -159,8 +252,8 @@ def get_candles(db: Session, instrument: str, granularity: str, count: int) -> d
     if report.bad_bars_removed:
         db.add(DataQualityEvent(instrument=instrument, granularity=granularity, kind="bad_ohlc",
                                 detail=f"{report.bad_bars_removed} bars removed"))
-    _store(db, instrument, granularity, clean, adapter.name)
-    return {"instrument": instrument, "granularity": granularity, "source": adapter.name, "live": True,
+    _store(db, instrument, granularity, clean, getattr(adapter, "name", "broker")[:20])
+    return {"instrument": instrument, "granularity": granularity, "source": getattr(adapter, "name", "broker"), "live": True,
             "warning": None, "candles": [_bar_dict(b.time, b.open, b.high, b.low, b.close, b.volume, b.complete)
                                          for b in clean],
             "quality": report.as_dict()}
