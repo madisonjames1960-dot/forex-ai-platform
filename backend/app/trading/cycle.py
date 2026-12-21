@@ -300,66 +300,109 @@ def _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         log.exception("trade explanation failed")
 
 
-def process_deployments(db: Session, broker, quotes: dict, now: datetime, summary=None,
-                        broker_ok: bool = True, broker_note: str = "") -> list[str]:
-    notes = []
-    system = st.system_state(db)
-    if system.mode != "paper":
-        return notes
+def risk_check(db: Session, broker, instrument: str, strategy: str, direction: int, stop: float, target, last_close: float,
+               atr: float | None, quotes: dict, now: datetime, summary=None, broker_ok: bool = True, broker_note: str = "",
+               asking: bool = False, tested: dict | None = None):
+    """Every risk check for one proposed trade. Returns (result, event_risk, account_state, quote_dict).
+    asking: "Ask me first" is on, so the trade only goes out when the user taps Approve; the trading and new-trades
+    switches count as on for it. The emergency stop, loss limits, broker health and real-money rules all still apply."""
+    from dataclasses import replace as _replace
+    from app.market_data.specs import spec_for
     lim = st.limits(st.risk_settings(db))
     sess = session_status(now)
+    q = quotes.get(instrument)
+    quote = Quote(q["bid"], q["ask"], q["stale"], q["tradeable"], q.get("quote_usd")) if q else None
+    acct_state, _ = st.account_state(db, quotes, now, summary)
+    ev = calendar.event_risk(db, instrument.split("_"), now)
+    mkt = MarketState(sess["market_open"], frozenset(x["name"] for x in sess["sessions"] if x["active"]),
+                      ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]),
+                      st.hours_to_weekend(now))
+    prop = Proposal(instrument, direction, stop, target, strategy, last_close, atr)
+    ctl = st.controls(st.system_state(db), broker_ok, broker_note)
+    if asking:
+        ctl = _replace(ctl, mode="paper", new_trades_enabled=True)
+    if getattr(broker, "live", False):  # real money: needs a good demo record for this strategy on this pair
+        ok_demo, demo_note = st.demo_record(db, strategy, instrument, int(st.risk_settings(db).min_demo_trades),
+                                            (tested or {}).get("expectancy_r"))
+        ctl = _replace(ctl, real_money=True, demo_ok=ok_demo, demo_note=demo_note)
+    return evaluate(prop, quote, acct_state, lim, ctl, mkt, spec_for(db, instrument)), ev, acct_state, q
+
+
+def process_deployments(db: Session, broker, quotes: dict, now: datetime, summary=None,
+                        broker_ok: bool = True, broker_note: str = "", on_demand: bool = False,
+                        report: list | None = None) -> list[str]:
+    """Look for trades on every switched-on strategy. While "Ask me first" is on, an approved trade becomes an idea
+    for the user to Approve or Reject (nothing is sent). on_demand: the user just asked ("I want to trade today"):
+    look at the latest finished hour even if it was already checked, and say per strategy what came of it."""
+    from app.trading import ideas as ideas_mod
+    notes = []
+    report = report if report is not None else []
+    system = st.system_state(db)
+    asking = ideas_mod.asking(db, now)
+    if system.mode != "paper" and not asking:
+        return notes
     for dep in db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all():
+        pair = dep.instrument.replace("_", "/")
         strat = registry.get(db, dep.strategy)
         if strat is None or strat.version != dep.version:
             notes.append(f"{dep.strategy} {dep.instrument}: strategy version changed; re-validate before trading.")
+            report.append({"pair": pair, "strategy": dep.strategy, "result": "Its strategy changed, so it needs a new Lab test."})
             continue
         try:
             res = market.get_candles(db, dep.instrument, "H1", 300)
         except ProviderError as e:
             notes.append(f"{dep.instrument}: {e}")
+            report.append({"pair": pair, "strategy": dep.strategy, "result": f"No prices right now: {e}"})
             continue
         if not res["live"]:
             notes.append(f"{dep.instrument}: candles not live; no new signals.")
+            report.append({"pair": pair, "strategy": dep.strategy, "result": "No live prices right now."})
             continue
         df = bars_to_frame(res["candles"])
         df = df[df["complete"]]
         if len(df) < strat.warmup + 1:
             notes.append(f"{dep.instrument}: not enough candles.")
+            report.append({"pair": pair, "strategy": dep.strategy, "result": "Not enough price history yet."})
             continue
         bar_time = df.index[-1].to_pydatetime()
-        if dep.last_bar_time is not None and bar_time <= dep.last_bar_time:
-            continue  # this bar was already handled (also after a restart)
-        dep.last_bar_time = bar_time
-        db.commit()
+        if on_demand:
+            if now - bar_time > timedelta(hours=2):  # market closed or prices behind: an old hour is no setup today
+                report.append({"pair": pair, "strategy": dep.strategy, "result": "No fresh hourly candle (market may be closed)."})
+                continue
+            old = ideas_mod.existing(db, dep.id, bar_time)
+            if old is not None:
+                report.append({"pair": pair, "strategy": dep.strategy, "result": f"Already found this hour ({old.status}).",
+                               "idea_id": old.id})
+                continue
+        else:
+            if dep.last_bar_time is not None and bar_time <= dep.last_bar_time:
+                continue  # this bar was already handled (also after a restart)
+            dep.last_bar_time = bar_time
+            db.commit()
         arrays = strat.prepare(df, dep.params)
         sig = strat.signal(len(df) - 1, arrays, dep.params)
         if sig is None:
+            report.append({"pair": pair, "strategy": dep.strategy, "result": "No setup this hour."})
             continue
-        q = quotes.get(dep.instrument)
-        quote = Quote(q["bid"], q["ask"], q["stale"], q["tradeable"], q.get("quote_usd")) if q else None
-        acct_state, _ = st.account_state(db, quotes, now, summary)
-        ev = calendar.event_risk(db, dep.instrument.split("_"), now)
-        mkt = MarketState(sess["market_open"], frozenset(s["name"] for s in sess["sessions"] if s["active"]),
-                          ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]),
-                          st.hours_to_weekend(now))
+        if on_demand and db.scalar(select(Decision.id).where(Decision.strategy == dep.strategy, Decision.instrument == dep.instrument,
+                                                             Decision.bar_time == bar_time, Decision.outcome == "approved").limit(1)):
+            report.append({"pair": pair, "strategy": dep.strategy, "result": "Already traded this hour."})
+            continue
         from app.analysis.indicators import atr as _atr
         a = _atr(df, 14).iloc[-1]
-        prop = Proposal(dep.instrument, sig.direction, sig.stop, sig.target, dep.strategy,
-                        float(df["close"].iloc[-1]), float(a) if a == a and a > 0 else None)
-        from app.market_data.specs import spec_for
-        ctl = st.controls(st.system_state(db), broker_ok, broker_note)
-        if getattr(broker, "live", False):  # real money: needs a good demo record for this strategy on this pair
-            tested = _tested(db, dep) or {}
-            ok_demo, demo_note = st.demo_record(db, dep.strategy, dep.instrument,
-                                                int(st.risk_settings(db).min_demo_trades), tested.get("expectancy_r"))
-            from dataclasses import replace as _replace
-            ctl = _replace(ctl, real_money=True, demo_ok=ok_demo, demo_note=demo_note)
-        result = evaluate(prop, quote, acct_state, lim, ctl, mkt, spec_for(db, dep.instrument))
+        atr_v = float(a) if a == a and a > 0 else None
+        last_close = float(df["close"].iloc[-1])
+        tested = _tested(db, dep)
+        result, ev, acct_state, q = risk_check(db, broker, dep.instrument, dep.strategy, sig.direction, sig.stop, sig.target,
+                                               last_close, atr_v, quotes, now, summary, broker_ok, broker_note, asking, tested)
         proposal = {"stop": sig.stop, "target": sig.target, "reason": sig.reason, "max_bars": sig.max_bars,
                     "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd,
-                    "tested": _tested(db, dep)}
+                    "tested": tested, "atr": atr_v, "last_close": last_close}
         if not result.approved:
             _record(db, dep, bar_time, sig, "rejected", result.summary(), proposal, result.checks)
+            failed = [c["detail"] for c in result.checks if not c["passed"]]
+            report.append({"pair": pair, "strategy": dep.strategy,
+                           "result": "Found a setup, but a safety check said no: " + "; ".join(failed[:2])})
             continue
         _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         ai_dec, ai_rec = None, None
@@ -371,7 +414,17 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                 label = {"REJECT": "AI rejected", "WAIT": "AI said wait", "ERROR": "AI unavailable, so no trade (veto mode)"}[ai_dec]
                 _record(db, dep, bar_time, sig, outcome, f"Risk engine approved; {label}. {why}".strip(), proposal,
                         result.checks, None, ai_dec, ai_rec)
+                report.append({"pair": pair, "strategy": dep.strategy, "result": f"Found a setup, but the AI review said no ({label})."})
                 continue
+        if asking:  # "Ask me first": nothing is sent; the user taps Approve or Reject
+            note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
+            idea = ideas_mod.create(db, dep, sig, result, proposal, bar_time, now)
+            if idea is not None:
+                _record(db, dep, bar_time, sig, "proposed", result.summary() + " Waiting for your Approve or Reject." + note,
+                        proposal, result.checks, None, ai_dec, ai_rec)
+                report.append({"pair": pair, "strategy": dep.strategy, "result": "Trade found: waiting for your Approve or Reject.",
+                               "idea_id": idea.id})
+            continue
         if isinstance(broker, RealBroker):  # short id, letters/digits/dash only, stable per bar
             coid = f"fxai-{dep.id}-{int(bar_time.timestamp())}"
         elif isinstance(broker, SignalBroker):
@@ -440,6 +493,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         notes += manage_broker_positions(db, broker, now)
         if isinstance(broker, RealBroker):
             notes += manage_trades(db, broker, quotes, now, broker.name)
+    from app.trading.ideas import expire_old
+    expire_old(db, now)  # trade ideas nobody approved in time
     from app.trading.safety import sweep  # emergency stop / loss-limit policy, before any new trade
     notes += sweep(db, quotes, now, summary if broker is not None else None)
     if broker is not None:

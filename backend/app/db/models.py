@@ -55,6 +55,8 @@ class SystemState(Owned, Base):
     mode: Mapped[str] = mapped_column(String(20), default="analysis_only")  # analysis_only | paper | live
     new_trades_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
+    # "Ask me first" (started by "I want to trade today"): until this time, trades become ideas to approve, never orders.
+    ask_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | <oanda|ctrader|metaapi>_<practice|live>
@@ -263,7 +265,7 @@ class Position(Owned, Base):
     client_order_id: Mapped[str] = mapped_column(String(120), unique=True)  # blocks duplicate orders
     simulated: Mapped[bool] = mapped_column(Boolean, default=True)
     broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | signals | <kind>_<env>
-    # Signals only: what the user did with the signal ("taken" | "skipped"); None = not answered yet.
+    # Signals only: what the user did with the signal ("took" | "skipped"); None = not answered yet.
     signal_action: Mapped[str | None] = mapped_column(String(10), nullable=True)
     broker_trade_id: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     strategy: Mapped[str] = mapped_column(String(40), index=True)
@@ -295,6 +297,36 @@ class Position(Owned, Base):
     partial_pnl_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0, server_default="0")
     partial_taken: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     manage_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class TradeIdea(Owned, Base):
+    """"Ask me first": a trade the strategies and risk checks approved, waiting for the user's Approve or Reject.
+    Nothing is sent to any broker until the user approves it, and every check runs again at that moment."""
+    __tablename__ = "trade_ideas"
+    __table_args__ = (Index("ux_trade_ideas_once", "user_id", "deployment_id", "bar_time", unique=True),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    deployment_id: Mapped[int] = mapped_column(Integer)
+    strategy: Mapped[str] = mapped_column(String(40))
+    version: Mapped[str] = mapped_column(String(20))
+    instrument: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[int] = mapped_column(Integer)
+    units: Mapped[int] = mapped_column(Integer)
+    entry_ref: Mapped[float] = mapped_column(Numeric(18, 8))
+    stop: Mapped[float] = mapped_column(Numeric(18, 8))
+    target: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    risk_usd: Mapped[float] = mapped_column(Numeric(14, 2))
+    max_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    bar_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    broker: Mapped[str] = mapped_column(String(20))  # the account chosen when it was found; approval needs the same one
+    broker_account_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proposal: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending | approved | rejected | expired | failed
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    position_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Decision(Owned, Base):

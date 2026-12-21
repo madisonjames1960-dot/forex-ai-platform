@@ -4,6 +4,7 @@ import { DecisionExplain, HealthCard, TradeReview } from "@/components/intel";
 import { Fragment, useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { SignalsCard } from "@/components/SignalsCard";
+import { TradeIdeasCard } from "@/components/TradeIdeas";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ApiError, BrokerAccounts, brokerInfo, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
@@ -183,6 +184,8 @@ export default function TradingPage() {
           {brokers.data?.live_available ? (brokers.data.live_unlocked ? "Real money is on for you." : "Real money is off for you. You can turn it on in Settings.") : "Real-money accounts are not switched on yet."}
         </p>
       </Card>
+
+      <TradeIdeasCard />
 
       <SignalsCard onBalance={ov.refresh} />
 

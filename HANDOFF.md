@@ -358,3 +358,16 @@ Ask (owner, passing on a user's complaint): add other API-token brokers, gold an
   tutor had one model, no retry. llm.call(fallback=True) (assistant chat only) uses FallbackGeminiClient: configured
   model, then gemini-3.5-flash-lite, gemini-3.5-flash, gemini-2.5-flash; 404 retired 6 h, busy 90 s, one 2 s wait when
   all busy; plain message instead of the raw error. Decision agent, briefing, research and Lab keep one model.
+
+## Signals only and "Ask me first" (Dec 21, branch more-brokers-all-pairs, NOT live yet)
+- Signals only (broker "signals"): nothing sent to a broker. User types their account balance (PUT /api/signals/balance);
+  each approved trade becomes a signal sized in 0.01 lots, followed at live prices (results, loss limits). Paper account untouched.
+  GET /api/signals, POST /api/signals/{id}/action (took/skipped). Alerts for new signals, stop moves and endings.
+- Paper and Signals borrow prices from a connected Capital.com or MetaTrader account for pairs the OANDA data account lacks
+  (gold, silver). Prices only.
+- "Ask me first" (app/trading/ideas.py): "I want to trade today" in the Tutor (works without the AI), /trade, or
+  "Find a trade now" on the Trading page. Turns on ask_until (end of trading day, 17:00 New York). While on, the cycle makes
+  TradeIdea rows instead of orders and sends "Approve or reject" alerts. Approve (POST /api/trade-ideas/{id}/approve) is a
+  person's tap only; the AI has no approve tool. At approval: not expired (10 min), same account, emergency stop off,
+  price within 25% of the stop distance, broker check, then every risk check again. Real money needs confirm_real.
+- Migrations d5e6f7a8b9c0 (signals) and e6f7a8b9c0d1 (trade ideas) run automatically on deploy.

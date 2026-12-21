@@ -133,6 +133,17 @@ def after_cycle(db: Session, started_at: datetime) -> int:
                     body += f" {odds}"
                 n += send(db, "trade_opened", f"open:{p.id}",
                           f"{'Bought' if p.direction == 1 else 'Sold'} {_pair(p.instrument)}", body[:400])
+        elif d.outcome == "proposed":  # "Ask me first": a trade waits for the user's tap
+            pr = d.proposal or {}
+            entry = pr.get("entry_ref")
+            body = (f"Entry about {_px(d.instrument, entry)}, stop loss {_px(d.instrument, pr.get('stop'))}"
+                    + (f", take profit {_px(d.instrument, pr.get('target'))}" if pr.get("target") is not None else "")
+                    + f", about ${float(pr.get('risk_usd') or 0):,.2f} at risk. Nothing is placed until you tap Approve. "
+                    "It waits about 10 minutes.") if entry is not None else "Nothing is placed until you tap Approve."
+            if (odds := odds_text(pr.get("tested"))):
+                body += f" {odds}"
+            n += send(db, "trade_opened", f"idea:{d.id}",
+                      f"Approve or reject: {'Buy' if d.direction == 1 else 'Sell'} {_pair(d.instrument)}", body[:600])
         elif d.outcome in ("ai_rejected", "ai_wait"):
             n += send(db, "ai_vetoes", f"ai:{d.id}", f"AI blocked {_pair(d.instrument)} {d.strategy}",
                       (d.ai_record or {}).get("reasoning") or (d.ai_record or {}).get("error") or d.reason)

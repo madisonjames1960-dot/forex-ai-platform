@@ -209,6 +209,12 @@ export type PositionRow = { id: number; simulated: boolean; broker: string; brok
 export type SignalRow = PositionRow & { side: "Buy" | "Sell"; pair: string; lots: number; valid_until: string;
   dont_enter_beyond: number; price_now: number | null; state: "fresh" | "moved" | "running" | "closed"; stop_moved: boolean;
   action: "took" | "skipped" | null };
+export type TradeIdea = { id: number; status: "pending" | "approved" | "rejected" | "expired" | "failed"; pair: string;
+  instrument: string; side: "Buy" | "Sell"; direction: number; strategy: string; entry: number; stop: number; target: number | null;
+  units: number; lots: number; risk_usd: number; reason: string; odds: string | null; broker: string; real_money: boolean;
+  signals: boolean; price_now: number | null; created_at: string; expires_at: string; decided_at: string | null;
+  note: string | null; position_id: number | null };
+export type TradeIdeaList = { asking: boolean; asking_until: string | null; items: TradeIdea[] };
 export type SignalList = { on: boolean; balance: number | null; valid_minutes: number; items: SignalRow[] };
 export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
   ai_review: "off" | "advisory" | "veto";

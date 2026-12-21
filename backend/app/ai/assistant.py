@@ -2,6 +2,9 @@
 
 - Answers only from platform data, fetched through read-only tools.
 - Its only actions make trading SAFER: pause new trades, switch on the emergency stop.
+- One more: find_trades_for_approval ("I want to trade today") looks for trades and shows each one with
+  Approve and Reject buttons. It cannot place anything: only the user's own tap on Approve does, and every
+  check runs again at that moment.
   There is no tool to place or close trades, release the stop, turn trading on, change risk limits,
   or enable live trading, so the AI cannot do those things whatever it is asked.
 - Slash commands (/status, /positions, /pause, /stop, /help) work without any AI.
@@ -39,10 +42,17 @@ TOOLS AND FACTS:
 - For general forex questions (what is leverage, why do rates move currencies), you can teach from general
   knowledge, but don't state today's prices, news or events unless a tool gave them.
 
-WHAT YOU CAN DO: only two actions, and only when the user clearly asks: pause new trades, or switch on the
-emergency stop (which also closes all open trades). You CANNOT place, change or close individual trades, release
-the emergency stop, switch trading on, change risk limits or turn on real money. If asked, say so kindly and tell
-them which screen does it (Trading page, Settings > Risk limits). Explanations never change any trade.
+WHAT YOU CAN DO: only when the user clearly asks: pause new trades, or switch on the emergency stop (which also
+closes all open trades). When the user says they want to trade (for example "I want to trade today", "find me a
+trade"), call find_trades_for_approval. It looks at the strategies that passed the Lab with every risk check, and
+each trade it finds appears under your answer with Approve and Reject buttons. Tell the user plainly what it found:
+the pair, buy or sell, entry, stop loss, take profit, size, money at risk and the tested odds, and that nothing is
+placed until they tap Approve. If it found nothing, say "no trade right now" with the reasons it gave, and that it
+keeps looking until the trading day ends and sends an alert. Never say a trade was placed: you cannot place trades.
+Never pressure the user to approve, and never promise a trade will win.
+You CANNOT place, change or close individual trades, release the emergency stop, switch trading on, change risk
+limits or turn on real money. If asked, say so kindly and tell them which screen does it (Trading page,
+Settings > Risk limits). Explanations never change any trade.
 
 BROKERS: when the user asks how to add or connect a broker (OANDA, Capital.com, MetaTrader, cTrader), call
 get_broker_options, explain the steps in plain words, and call get_add_broker_link so a button to the right form
@@ -104,6 +114,9 @@ TOOLS = [
     _tool("get_add_broker_link", "Shows the user a button that opens Settings with the Add account form for this "
           "broker. It changes nothing by itself; the user types their details into the form.",
           {"broker": {"type": "string", "enum": ["oanda", "capital", "metaapi", "ctrader"]}}, ["broker"]),
+    _tool("find_trades_for_approval", "The user wants to trade now or today: look for trades from the strategies that "
+          "passed the Lab, with every risk check. Each trade found is shown to the user with Approve and Reject buttons; "
+          "NOTHING is placed by this tool. Also keeps looking (and alerts the user) until the trading day ends."),
     _tool("pause_new_trades", "SAFE ACTION: stop new trades from opening. Use only when the user asks.",
           {"reason": {"type": "string"}}, ["reason"]),
     _tool("activate_emergency_stop", "SAFE ACTION: switch on the emergency stop. This blocks new trades AND closes every open trade at the market price. Use only when the user clearly asks for the emergency stop.",
@@ -280,6 +293,12 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
         if name == "get_economic_events_explained":
             from app.intel.routes import calendar_explained
             return calendar_explained(days=max(1, min(int(args.get("days", 2)), 7)), db=db, _=None)
+        if name == "find_trades_for_approval":
+            from app.trading import ideas
+            res = ideas.find_now(db, datetime.now(timezone.utc), f"assistant (for {user_email})")
+            for i in res.get("ideas", []):
+                actions.append(f"idea:{i['id']}")
+            return res
         if name == "pause_new_trades":
             s = st.system_state(db)
             s.new_trades_enabled = False
@@ -303,7 +322,48 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
 
 # ---------------- slash commands (no AI needed) ----------------
 
+TRADE_RE = re.compile(r"\b(i\s*(want|wanna|would like|'d like)\s+(to\s+)?trade|find\s+(me\s+)?(a\s+)?trades?|"
+                      r"let'?s\s+trade|any\s+trades?\s+(for\s+)?(me\s+)?today)\b", re.I)
+
+
+QUESTION_START = ("how", "what", "why", "when", "where", "which", "who", "is ", "are ", "can ", "could ", "should ",
+                  "do ", "does ", "would ", "explain", "tell me about")
+
+
+def _wants_to_trade(text: str) -> bool:
+    """"I want to trade today" and the like: run the trade search directly, so it works even when the AI is busy.
+    Questions ("how do I trade gold?") still go to the tutor."""
+    t = text.strip().lower()
+    return bool(TRADE_RE.search(t)) and not t.startswith(QUESTION_START) and len(t) <= 120
+
+
+def trade_reply(res: dict) -> str:
+    """Plain words for what the trade search found. Used without the AI too."""
+    if not res.get("ok"):
+        return res.get("why", "I couldn't look for trades right now.")
+    lines = []
+    if res["ideas"]:
+        lines.append(f"I found {len(res['ideas'])} trade{'s' if len(res['ideas']) > 1 else ''} for your {res['account']} account. "
+                     "Nothing is placed until you tap Approve.")
+        for i in res["ideas"]:
+            tgt = f", take profit {i['target']}" if i["target"] is not None else ""
+            lines.append(f"- {i['side']} {i['pair']}: entry about {i['entry']}, stop loss {i['stop']}{tgt}, "
+                         f"{i['lots']:.2f} lots, about ${i['risk_usd']:,.2f} at risk. {i['odds'] or ''}".strip())
+        lines.append("Each one expires in about 10 minutes, and every check runs again when you approve.")
+    else:
+        lines.append("No trade right now. That's normal: the bot only trades when a tested setup appears and every safety check passes.")
+        for c in res.get("checked", [])[:6]:
+            lines.append(f"- {c['pair']} ({c['strategy']}): {c['result']}")
+    until = res.get("asking_until")
+    if until:
+        t = datetime.fromisoformat(until)
+        lines.append(f"I'll keep looking until the trading day ends ({t:%H:%M} UTC) and send you an alert with Approve "
+                     "or Reject when one fits. Automatic trades are paused until then: every trade waits for your tap.")
+    return "\n".join(lines)
+
+
 HELP = ("Commands: /status (mode, stop, runner), /positions (open trades), /account (balance and P/L), "
+        "/trade (find trades to approve or reject), "
         "/briefing (today's market), /explain <word> (e.g. /explain leverage), "
         "/pause (stop new trades), /stop (emergency stop: also closes open trades), /help. "
         "Anything else is answered by the AI.")
@@ -343,6 +403,9 @@ def command(db: Session, text: str, user_email: str) -> tuple[str, list]:
         b = briefing.get(db)
         parts = [b["headline"], *b.get("confirmed", []), *b.get("cautions", []), b.get("view", "")]
         return "\n".join(p for p in parts if p), actions
+    if cmd == "/trade":
+        res = run_tool(db, "find_trades_for_approval", {}, user_email, actions)
+        return trade_reply(res), actions
     if cmd == "/pause":
         run_tool(db, "pause_new_trades", {"reason": "/pause command"}, user_email, actions)
         return "Done. New trades are paused. Open positions keep their stops and targets. Switch new trades back on from the Trading page.", actions
@@ -367,8 +430,8 @@ def chat(db: Session, text: str, user_email: str) -> ChatMessage:
         return msg
     db.add(ChatMessage(role="user", content=text[:4000], source="command" if text.startswith("/") else "ai"))
     db.commit()
-    if text.strip().startswith("/"):
-        reply, actions = command(db, text, user_email)
+    if text.strip().startswith("/") or _wants_to_trade(text):
+        reply, actions = command(db, "/trade" if _wants_to_trade(text) else text, user_email)
         msg = ChatMessage(role="assistant", content=reply, tools_used=[], actions=actions, source="command")
         db.add(msg)
         db.commit()

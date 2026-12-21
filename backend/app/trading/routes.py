@@ -719,3 +719,66 @@ def signal_action(pos_id: int, body: SignalActionIn, db: Session = Depends(get_d
     db.commit()
     audit(db, user.email, "signals.action", position_id=p.id, choice=p.signal_action)
     return {"id": p.id, "action": p.signal_action}
+
+
+# ---------------- ask me first: trade ideas to approve or reject ----------------
+
+def _idea_or_404(db: Session, idea_id: int):
+    from app.db.models import TradeIdea
+    i = db.get(TradeIdea, idea_id)
+    if i is None:
+        raise HTTPException(404, "No trade idea with that id.")
+    return i
+
+
+@router.get("/api/trade-ideas")
+def trade_ideas(limit: int = 10, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    from app.db.models import TradeIdea
+    from app.trading import ideas
+    now = datetime.now(timezone.utc)
+    ideas.expire_old(db, now)
+    rows = db.scalars(select(TradeIdea).order_by(TradeIdea.id.desc()).limit(min(max(limit, 1), 50))).all()
+    quotes = _quotes(db)[0] if any(r.status == "pending" for r in rows) else {}
+    s = st.system_state(db)
+    return {"asking": ideas.asking(db, now), "asking_until": s.ask_until.isoformat() if s.ask_until else None,
+            "items": [ideas.as_dict(r, quotes) for r in rows]}
+
+
+@router.post("/api/trade-ideas/find")
+def find_trade_ideas(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.trading import ideas
+    return ideas.find_now(db, datetime.now(timezone.utc), user.email)
+
+
+@router.post("/api/trade-ideas/stop")
+def stop_asking(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.trading import ideas
+    ideas.stop_window(db, user.email)
+    return {"asking": False}
+
+
+class IdeaApproveIn(BaseModel):
+    confirm_real: bool = False
+
+
+@router.post("/api/trade-ideas/{idea_id}/approve")
+def approve_idea(idea_id: int, body: IdeaApproveIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Only a person's tap reaches this: the chat AI has no tool for it."""
+    from app.trading import ideas
+    idea = _idea_or_404(db, idea_id)
+    try:
+        pos = ideas.approve(db, idea, datetime.now(timezone.utc), user.email, body.confirm_real)
+    except ideas.IdeaError as e:
+        raise HTTPException(e.status, str(e))
+    return {"idea": ideas.as_dict(idea), "position": _pos(pos)}
+
+
+@router.post("/api/trade-ideas/{idea_id}/reject")
+def reject_idea(idea_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.trading import ideas
+    idea = _idea_or_404(db, idea_id)
+    try:
+        ideas.reject(db, idea, datetime.now(timezone.utc), user.email)
+    except ideas.IdeaError as e:
+        raise HTTPException(e.status, str(e))
+    return {"idea": ideas.as_dict(idea)}
