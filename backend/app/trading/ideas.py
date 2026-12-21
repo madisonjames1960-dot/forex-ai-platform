@@ -114,13 +114,15 @@ def find_now(db: Session, now: datetime, actor: str) -> dict:
     from app.execution.oanda_broker import BrokerError
     from app.trading.cycle import _quotes, broker_check, make_broker, process_deployments
     s = st.system_state(db)
-    if s.emergency_stop:
-        return {"ok": False, "why": "The emergency stop is on, so no trades can open. Release it from the sidebar first, "
-                                    "then ask again.", "ideas": [], "checked": []}
     deps = db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all()
+    blockers = []
     if not deps:
-        return {"ok": False, "why": "No strategy is switched on yet. On the Trading page, switch on a strategy that "
-                                    "passed the Lab, then ask again.", "ideas": [], "checked": []}
+        blockers.append(lab_status(db))
+    if s.emergency_stop:
+        blockers.append("Your emergency stop is on, so no trade can open. To release it, tap Release stop in the "
+                        "sidebar and then tap OK in the box that asks \"Release the emergency stop?\".")
+    if blockers:
+        return {"ok": False, "why": "No signal right now.\n\n" + "\n\n".join(blockers), "ideas": [], "checked": []}
     until = start_window(db, now, actor)
     expire_old(db, now)
     quotes, _ = _quotes(db)
@@ -145,6 +147,30 @@ def find_now(db: Session, now: datetime, actor: str) -> dict:
             "no_trade": not ideas,
             "note": ("Each trade waits for your Approve or Reject. Until the trading day ends, the bot keeps looking and "
                      "sends an alert when it finds one. Nothing is placed without your tap.")}
+
+
+def lab_status(db: Session) -> str:
+    """Why no strategy can give signals yet, in plain words, from the Strategy Lab's latest results."""
+    from app.db.models import BacktestRun
+    latest: dict = {}
+    for r in db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc())).all():
+        latest.setdefault((r.strategy, r.instrument), r)
+    if not latest:
+        return ("No strategy has been tested in the Strategy Lab yet. Signals only come from strategies that pass "
+                "the Lab, so run a test there first.")
+    passed = [k for k, r in latest.items() if r.verdict == "promising"]
+    if passed:
+        names = ", ".join(f"{st_} on {ins.replace('_', '/')}" for st_, ins in passed[:3])
+        return (f"{len(passed)} of your tested strategies passed the Lab ({names}), but none is switched on. "
+                "Switch one on under Strategies on the Trading page, then ask again.")
+    counts: dict = {}
+    for r in latest.values():
+        counts[r.verdict] = counts.get(r.verdict, 0) + 1
+    words = {"rejected": "rejected", "weak": "weak", "insufficient_trades": "not enough trades"}
+    summary = ", ".join(f"{n} {words.get(v, v)}" for v, n in sorted(counts.items(), key=lambda x: -x[1]))
+    return (f"None of your strategies has passed the Lab yet ({len(latest)} tested: {summary}). Signals only come "
+            "from strategies that passed, because the others lost money or had too few trades on prices they never "
+            "saw. So there is nothing safe to signal yet.")
 
 
 def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_real: bool = False):

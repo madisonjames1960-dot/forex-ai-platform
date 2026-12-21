@@ -49,7 +49,9 @@ each trade it finds appears under your answer with Approve and Reject buttons. T
 the pair, buy or sell, entry, stop loss, take profit, size, money at risk and the tested odds, and that nothing is
 placed until they tap Approve. If it found nothing, say "no trade right now" with the reasons it gave, and that it
 keeps looking until the trading day ends and sends an alert. Never say a trade was placed: you cannot place trades.
-Never pressure the user to approve, and never promise a trade will win.
+Never pressure the user to approve, and never promise a trade will win. If the user asks for a signal or a trade
+in any words ("give me a signal", "can you take a trade", "send the signal here"), call find_trades_for_approval:
+the trades it finds ARE the signals, shown right here in the chat. Never say you can't give signals in the chat.
 You CANNOT place, change or close individual trades, release the emergency stop, switch trading on, change risk
 limits or turn on real money. If asked, say so kindly and tell them which screen does it (Trading page,
 Settings > Risk limits). Explanations never change any trade.
@@ -322,19 +324,28 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
 
 # ---------------- slash commands (no AI needed) ----------------
 
-TRADE_RE = re.compile(r"\b(i\s*(want|wanna|would like|'d like)\s+(to\s+)?trade|find\s+(me\s+)?(a\s+)?trades?|"
-                      r"let'?s\s+trade|any\s+trades?\s+(for\s+)?(me\s+)?today)\b", re.I)
+TRADE_RE = re.compile(
+    r"\b(i\s*(want|wanna|would like|'d like|need)\s+(to\s+)?(trade|take\s+a\s+trade)"
+    r"|find\s+(me\s+)?(a\s+)?(trade|trades|signal|signals|setup)"
+    r"|let'?s\s+trade"
+    r"|any\s+(trades?|signals?|setups?)\b"
+    r"|(take|place|open|make)\s+(a\s+|me\s+a\s+)?trades?\b"
+    r"|trade\s+for\s+me"
+    r"|(give|send|show|get)\s+(me\s+)?(a\s+|the\s+|some\s+|any\s+)?(trade\s+)?(signals?|trades?|setups?)"
+    r"|signals?\s+(here|now|today|in\s+(the\s+)?chat)"
+    r")", re.I)
 
-
-QUESTION_START = ("how", "what", "why", "when", "where", "which", "who", "is ", "are ", "can ", "could ", "should ",
-                  "do ", "does ", "would ", "explain", "tell me about")
+# Explanations still go to the tutor ("how do I trade gold?", "what is a signal?"). "Can you give me a signal" is a
+# request, so only "can I" / "could I" style questions are kept out.
+QUESTION_START = ("how", "what", "why", "when", "where", "which", "who", "is ", "are ", "can i ", "could i ", "should ",
+                  "do ", "does ", "would ", "explain", "tell me about", "meaning of")
 
 
 def _wants_to_trade(text: str) -> bool:
-    """"I want to trade today" and the like: run the trade search directly, so it works even when the AI is busy.
-    Questions ("how do I trade gold?") still go to the tutor."""
+    """"I want to trade today", "can you give signal here in the chat" and the like: run the trade search directly,
+    so it works even when the AI is busy and the answer never depends on the AI choosing a tool."""
     t = text.strip().lower()
-    return bool(TRADE_RE.search(t)) and not t.startswith(QUESTION_START) and len(t) <= 120
+    return bool(TRADE_RE.search(t)) and not t.startswith(QUESTION_START) and len(t) <= 160
 
 
 def trade_reply(res: dict) -> str:

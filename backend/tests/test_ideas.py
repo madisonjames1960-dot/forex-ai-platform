@@ -155,3 +155,31 @@ def test_chat_trade_request_works_without_the_ai_and_cannot_approve(client, auth
     assert positions(db) == 0
     names = {t["name"] for t in assistant.TOOLS}
     assert not any("approve" in n or "place" in n for n in names)  # only a person's tap approves
+
+
+def test_his_exact_signal_requests_go_to_the_trade_finder(client, auth, db, fake):
+    """From the live chat: these were answered "I cannot give signals". They now run the trade search."""
+    promising_run(db, verdict="rejected")
+    promising_run(db, strategy="always", inst="GBP_USD", verdict="insufficient_trades")
+    s = st.system_state(db)
+    s.emergency_stop = True
+    db.commit()
+    for text in ("can you take a trade while i approve  ? or just send me the signaal here",
+                 "i ask again can you give signal here in the chat"):
+        r = client.post("/api/chat", headers=auth, json={"text": text}).json()["reply"]
+        assert r["source"] == "command", text
+        c = r["content"]
+        assert "No signal right now" in c and "passed the Lab" in c and "1 rejected" in c and "1 not enough trades" in c
+        assert "emergency stop is on" in c and "Release the emergency stop?" in c
+        assert "cannot" not in c.lower()
+    assert positions(db) == 0 and st.system_state(db).ask_until is None  # nothing started while blocked
+    # explanations still go to the tutor
+    from app.ai import assistant
+    for q in ("what is a signal?", "how do I trade gold?", "so to try demo trade today how do i do it"):
+        assert not assistant._wants_to_trade(q)
+
+
+def test_promising_but_switched_off_says_which_to_switch_on(client, auth, db, fake):
+    promising_run(db)
+    out = ideas.find_now(db, NOW, "o")
+    assert not out["ok"] and "always on EUR/USD" in out["why"] and "switched on" in out["why"]
