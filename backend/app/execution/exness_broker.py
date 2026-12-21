@@ -40,7 +40,8 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Position
 from app.execution.oanda_broker import AccountSummary, BrokerError, BrokerRejected, BrokerUncertain, RealBroker
-from app.market_data.instruments import CATALOGUE
+from app.market_data.base import Bar, Quote
+from app.market_data.instruments import CATALOGUE, TIMEFRAMES
 
 DEFAULT_GATEWAY = "https://api.exness.com"
 IDEM_RE = re.compile(r"^[A-Za-z0-9._~-]{5,128}$")
@@ -519,6 +520,63 @@ class ExnessBroker(RealBroker):
         self._record_close(pos, price, pnl, reason or self.close_reason(pos, price),
                            _utc(last.get("create_time")) or datetime.now(timezone.utc), commission)
         return pos
+
+    # ---------- prices (used for instruments the platform's own data account doesn't price, e.g. gold) ----------
+    page_size = 1000
+    TF = {"M1": "M1", "M5": "M5", "M15": "M15", "M30": "M30", "H1": "H1", "H4": "H4", "D": "D1", "W": "W1"}
+
+    @staticmethod
+    def _iso(t: datetime) -> str:
+        return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _candles(self, instrument: str, timeframe: str, frm: datetime, count: int) -> list[dict]:
+        sym = self.symbol(instrument)
+        if not sym:
+            raise BrokerError(f"Exness does not offer {instrument.replace('_', '/')} on this account.")
+        return self._get(f"/v1/market-data/accounts/{self.account_id}/candles",
+                         {"instrument": sym, "timeframe": timeframe, "price_type": "both",
+                          "from": self._iso(frm), "count": count}).get("candles", [])
+
+    def _bars(self, rows: list[dict], granularity: str) -> list[Bar]:
+        step, now, out = TIMEFRAMES[granularity], datetime.now(timezone.utc), []
+        for c in rows:
+            t = _utc(c.get("time"))
+            b, a = c.get("bid") or {}, c.get("ask") or {}
+            vals = [(_num(b.get(k)), _num(a.get(k))) for k in ("open", "high", "low", "close")]
+            if t is None or any(x is None or y is None for x, y in vals):
+                continue
+            o, h, lo, cl = ((x + y) / 2 for x, y in vals)  # mid prices, like the platform's own data
+            spread = vals[0][1] - vals[0][0]
+            out.append(Bar(t, o, h, lo, cl, int(c.get("volume") or 0), t + step <= now, spread if spread >= 0 else None))
+        return sorted(out, key=lambda x: x.time)
+
+    def get_candles(self, instrument: str, granularity: str, count: int) -> list[Bar]:
+        n = min(max(count, 1), self.page_size)
+        rows = self._candles(instrument, self.TF[granularity], datetime.now(timezone.utc), -n)  # the newest n
+        return self._bars(rows, granularity)[-count:]
+
+    def get_candles_page(self, instrument: str, granularity: str, start: datetime, count: int = 1000,
+                         include_first: bool = True) -> list[Bar]:
+        rows = self._candles(instrument, self.TF[granularity], start, min(max(count, 1), self.page_size))
+        return [b for b in self._bars(rows, granularity) if b.time > start or (include_first and b.time == start)]
+
+    def get_quotes(self, instruments: list[str]) -> list[Quote]:
+        """Live bid/ask from the newest 5-second candle (Exness gives live ticks only over a websocket)."""
+        out, now = [], datetime.now(timezone.utc)
+        for inst in [i for i in instruments if i in CATALOGUE]:
+            try:
+                rows = self._candles(inst, "S5", now, -1)
+            except BrokerError:
+                continue
+            if not rows:
+                continue
+            c = rows[-1]
+            bid, ask, t = _num((c.get("bid") or {}).get("close")), _num((c.get("ask") or {}).get("close")), _utc(c.get("time"))
+            if bid is None or ask is None or t is None:
+                continue
+            # no candle for minutes = market closed or paused: the quote is kept but marked not tradeable
+            out.append(Quote(inst, t + timedelta(seconds=5), bid, ask, now - t < timedelta(minutes=3)))
+        return out
 
     def test_connection(self) -> dict:
         return {"ok": True, "account": self.summary().currency}

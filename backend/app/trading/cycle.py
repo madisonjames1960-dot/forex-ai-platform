@@ -234,7 +234,7 @@ def _tested(db, dep) -> dict | None:
     """The Lab results (unseen-data part) of the test that allowed this strategy on this pair."""
     from app.db.models import BacktestRun
     from app.trading.odds import tested_odds
-    return tested_odds(db.get(BacktestRun, dep.backtest_run_id))
+    return tested_odds(db.get(BacktestRun, dep.backtest_run_id)) if dep.backtest_run_id else None
 
 
 def _record(db, dep, bar_time, sig, outcome, reason, proposal, checks, position_id=None, ai_decision=None, ai_record=None):
@@ -257,7 +257,7 @@ def _ai_review(db, dep, sig, proposal, result, quotes, now, ev) -> tuple[str, di
         analysis["conditions"] = conditions.evaluate(dep.instrument, quotes.get(dep.instrument), analysis, ev, now)
     except ProviderError:
         analysis = None
-    run = db.get(BacktestRun, dep.backtest_run_id)
+    run = db.get(BacktestRun, dep.backtest_run_id) if dep.backtest_run_id else None
     lab = None
     if run:
         oos, wf = run.summary.get("out_of_sample", {}), run.summary.get("walk_forward", {})
@@ -440,7 +440,16 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         real = bool(getattr(broker, "live", False))
         proposal["plan"] = _plan(dep, strat, sig, proposal, result, ev, real)
-        if real and proposal["plan"] and plan_mod.blocks_real_money(proposal["plan"]) and st.system_state(db).real_unproven_at:
+        if dep.owner_choice and proposal["plan"]:
+            if real:  # switched on by choice (not Lab-passed): never real money, whatever other switches say
+                proposal["plan"]["verdict"] = "NO TRADE"
+                proposal["plan"]["verdict_reason"] = (plan_mod.NO_TRADE_TEXT + " You switched this strategy on by your "
+                                                      "choice without a passing Lab test, so it trades on paper, demo "
+                                                      "and signals only, never real money.")
+            else:
+                plan_mod.your_choice_practice(proposal["plan"])
+        if real and proposal["plan"] and plan_mod.blocks_real_money(proposal["plan"]) and st.system_state(db).real_unproven_at \
+                and not dep.owner_choice:
             plan_mod.owner_choice(proposal["plan"])  # the user chose real money before the edge is proven (if allowed)
         if real and (proposal["plan"] is None or plan_mod.blocks_real_money(proposal["plan"])):
             why = (proposal["plan"] or {}).get("verdict_reason") or plan_mod.NO_TRADE_TEXT + " The trade plan could not be built."

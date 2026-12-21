@@ -454,7 +454,7 @@ def active_account(db: Session) -> BrokerAccount | None:
 def price_account(db: Session) -> BrokerAccount | None:
     """For paper trading and Signals: a connected account whose prices can fill gaps in the platform's own price feed (gold or
     silver, for example). Prices only: nothing is ever sent to it. Demo accounts first."""
-    rows = db.scalars(select(BrokerAccount).where(BrokerAccount.kind.in_(("capital", "metaapi")))
+    rows = db.scalars(select(BrokerAccount).where(BrokerAccount.kind.in_(("capital", "metaapi", "exness")))
                       .order_by(BrokerAccount.environment.desc(), BrokerAccount.id)).all()  # 'practice' before 'live'
     ok = [r for r in rows if not r.check_error]
     return (ok or rows or [None])[0]

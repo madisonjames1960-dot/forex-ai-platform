@@ -155,18 +155,20 @@ def find_now(db: Session, now: datetime, actor: str) -> dict:
 
 def lab_status(db: Session) -> str:
     """Why no strategy can give signals yet, in plain words, from the Strategy Lab's latest results."""
+    choice = (" You can also switch on any strategy yourself (Trading page → Strategies → \"Switch on by my choice\"): "
+              "it is not proven, so it trades on paper, demo and signals only.")
     from app.db.models import BacktestRun
     latest: dict = {}
     for r in db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc())).all():
         latest.setdefault((r.strategy, r.instrument), r)
     if not latest:
-        return ("No strategy has been tested in the Strategy Lab yet. Signals only come from strategies that pass "
-                "the Lab, so run a test there first.")
+        return ("No strategy has been tested in the Strategy Lab yet, and none is switched on. Run a test in the Lab, "
+                "or switch one on yourself." + choice)
     passed = [k for k, r in latest.items() if r.verdict == "promising"]
     if passed:
         names = ", ".join(f"{st_} on {ins.replace('_', '/')}" for st_, ins in passed[:3])
         return (f"{len(passed)} of your tested strategies passed the Lab ({names}), but none is switched on. "
-                "Switch one on under Strategies on the Trading page, then ask again.")
+                "Switch one on under Strategies on the Trading page, then ask again." + choice)
     counts: dict = {}
     for r in latest.values():
         counts[r.verdict] = counts.get(r.verdict, 0) + 1
@@ -174,7 +176,7 @@ def lab_status(db: Session) -> str:
     summary = ", ".join(f"{n} {words.get(v, v)}" for v, n in sorted(counts.items(), key=lambda x: -x[1]))
     return (f"None of your strategies has passed the Lab yet ({len(latest)} tested: {summary}). Signals only come "
             "from strategies that passed, because the others lost money or had too few trades on prices they never "
-            "saw. So there is nothing safe to signal yet.")
+            "saw. So there is nothing proven to signal yet." + choice)
 
 
 def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_real: bool = False):
@@ -203,6 +205,10 @@ def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_rea
     except BrokerError as e:
         raise IdeaError(502, f"Your trading account can't be reached: {e}")
     try:
+        if getattr(broker, "live", False) and dep.owner_choice:
+            _end(db, idea, "expired", "A strategy switched on by choice can't use real money.", now)
+            raise IdeaError(409, "This strategy was switched on by your choice without a passing Lab test, so it can't "
+                                 "trade real money. Use a paper or demo account for it.")
         if getattr(broker, "live", False) and not confirm_real:
             raise IdeaError(428, "This trade uses REAL MONEY. Confirm it to place it.")
         quotes, err = _quotes(db)

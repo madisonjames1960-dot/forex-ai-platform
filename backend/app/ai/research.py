@@ -32,7 +32,7 @@ def findings(db: Session) -> list[dict]:
     # 1) paper results vs Lab expectation, per deployment
     for dep in db.scalars(select(StrategyDeployment)).all():
         ps = [p for p in closed if p.strategy == dep.strategy and p.instrument == dep.instrument]
-        run = db.get(BacktestRun, dep.backtest_run_id)
+        run = db.get(BacktestRun, dep.backtest_run_id) if dep.backtest_run_id else None
         if not run or len(ps) < MIN_GROUP:
             continue
         lab = run.summary.get("out_of_sample", {}).get("expectancy_r")

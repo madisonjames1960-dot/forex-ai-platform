@@ -245,14 +245,16 @@ class PaperAccount(Owned, Base):
 
 
 class StrategyDeployment(Owned, Base):
-    """A strategy switched on for one pair in paper trading. Only allowed with a 'promising' Lab verdict."""
+    """A strategy switched on for one pair. Normally needs a 'promising' Lab verdict; owner_choice = the owner switched
+    it on anyway (not proven), which trades on paper/demo/signals only — real money keeps its own locks."""
     __tablename__ = "strategy_deployments"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     strategy: Mapped[str] = mapped_column(String(40))
     version: Mapped[str] = mapped_column(String(20))
     instrument: Mapped[str] = mapped_column(String(16))
     params: Mapped[dict] = mapped_column(JSON, default=dict)
-    backtest_run_id: Mapped[int] = mapped_column(BigInteger)
+    backtest_run_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # None = never tested
+    owner_choice: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     ai_review: Mapped[str] = mapped_column(String(10), default="advisory", server_default="advisory")  # off | advisory | veto
     last_bar_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

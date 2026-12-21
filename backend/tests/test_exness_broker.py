@@ -37,6 +37,7 @@ class FakeExness:
         self.idem_seen: dict[str, str] = {}
         self.sent, self.mode, self.next = [], "fill", 100
         self.no_sltp = False
+        self.extra = None  # optional handler for routes a test adds (e.g. market data)
 
     def _id(self):
         self.next += 1
@@ -68,6 +69,8 @@ class FakeExness:
         assert req.url.host == "ap-test.exness.com"
         a = f"/v1/configuration/accounts/{ACCOUNT}"
         t = f"/v1/trading/accounts/{ACCOUNT}"
+        if self.extra and (r := self.extra(req)) is not None:
+            return r
         if p == a + "/account":
             return httpx.Response(200, json={"account_id": ACCOUNT, "create_date": "2026-01-01", "settings": {
                 "currency": "USD", "leverage": "100", "trade_mode": "enabled", "account_status": "active", "execution_mode": "market"}})
@@ -260,3 +263,30 @@ def test_connect_stores_keys_encrypted(db, fx):  # noqa: F811
     with pytest.raises(svc.BrokerSetupError, match="private key"):
         svc.connect_exness(db, "practice", ACCOUNT, API_KEY, "not-a-key", "", "", broker_factory=make)
     assert svc.as_dict(row, None)["detail"].startswith("Exness API key")
+
+
+def test_exness_prices_gold_for_the_platform(db, fx):
+    """Exness supplies gold prices and candles (from bid/ask candles) when the data account doesn't price gold."""
+    now = datetime.now(timezone.utc)
+
+    def market(req):
+        p = req.url.path
+        if not p.endswith("/candles"):
+            return None
+        q = req.url.params
+        assert q["instrument"] == "XAUUSDm" and q["price_type"] == "both"
+        step = {"S5": 5, "M15": 900, "H1": 3600}[q["timeframe"]]
+        n = int(q["count"])
+        base = now.replace(microsecond=0) - timedelta(seconds=step * abs(n))
+        rows = [{"time": (base + timedelta(seconds=step * k)).isoformat(), "volume": 9,
+                 "bid": {"open": 2650.10, "high": 2651.0, "low": 2649.0, "close": 2650.40},
+                 "ask": {"open": 2650.30, "high": 2651.2, "low": 2649.2, "close": 2650.60}} for k in range(abs(n))]
+        return httpx.Response(200, json={"candles": rows})
+
+    fx.extra = market
+    b = broker(db, fx)
+    q = b.get_quotes(["XAU_USD", "EUR_JPY"])  # EUR_JPY is not on this account: skipped, no error
+    assert len(q) == 1 and q[0].instrument == "XAU_USD" and q[0].bid == 2650.40 and q[0].ask == 2650.60 and q[0].tradeable
+    bars = b.get_candles("XAU_USD", "M15", 50)
+    assert len(bars) == 50 and bars[0].close == pytest.approx(2650.50) and bars[0].spread == pytest.approx(0.20)
+    assert bars[0].complete

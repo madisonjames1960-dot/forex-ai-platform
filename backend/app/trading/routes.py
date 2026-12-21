@@ -94,7 +94,7 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         "deployments": [{"id": d.id, "strategy": d.strategy, "strategy_name": names.get(d.strategy, d.strategy),
                          "version": d.version, "instrument": d.instrument, "enabled": d.enabled, "params": d.params,
                          "ai_review": d.ai_review,
-                         "backtest_run_id": d.backtest_run_id,
+                         "backtest_run_id": d.backtest_run_id, "owner_choice": bool(d.owner_choice),
                          "last_bar_time": d.last_bar_time.isoformat() if d.last_bar_time else None} for d in deps],
         "label": label_for(sysrow.broker),
     }
@@ -131,6 +131,7 @@ def eligible(db: Session = Depends(get_db), _: User = Depends(get_current_user))
 class DeployIn(BaseModel):
     strategy: str
     instrument: str
+    your_choice: bool = False  # switch on a strategy the Lab has not proven (paper, demo, signals)
 
 
 @router.post("/api/trading/deployments", status_code=201)
@@ -148,21 +149,49 @@ def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(g
     if inst not in chosen(db):
         raise HTTPException(422, f"{inst.replace('_', '/')} is switched off in your instrument list (Settings).")
     run = _latest_runs(db).get((body.strategy, inst))
-    if run is None or run.verdict != "promising" or run.version != s.version:
-        raise HTTPException(409, "Only strategies whose latest Lab test is 'promising' (same version) can be paper traded.")
-    if ((run.summary or {}).get("recommendation") or {}).get("action") == "reject":
-        raise HTTPException(409, "The Lab rejected this result as likely fitted to the past (overfitting score high).")
+    if run is not None and run.version != s.version:
+        run = None  # a test of an older version says nothing about this one
+    proven = run is not None and run.verdict == "promising" and \
+        ((run.summary or {}).get("recommendation") or {}).get("action") != "reject"
+    if not proven and not body.your_choice:
+        why = ("Only strategies whose latest Lab test is 'promising' (same version) switch on by themselves."
+               if run is None or run.verdict != "promising" else
+               "The Lab rejected this result as likely fitted to the past (overfitting score high).")
+        raise HTTPException(409, why + " You can still switch it on by your choice (not proven).")
+    # your choice: Lab-chosen settings when there is a test, else the strategy's own defaults
+    params = run.params if run is not None else dict(s.default_params)
+    owner_choice = not proven
     dep = db.scalar(select(StrategyDeployment).where(StrategyDeployment.strategy == body.strategy,
                                                      StrategyDeployment.instrument == inst))
     if dep is None:
-        dep = StrategyDeployment(strategy=body.strategy, instrument=inst, version=s.version, params=run.params,
-                                 backtest_run_id=run.id, enabled=True, enabled_by=user.email)
+        dep = StrategyDeployment(strategy=body.strategy, instrument=inst, version=s.version, params=params,
+                                 backtest_run_id=run.id if run else None, owner_choice=owner_choice, enabled=True,
+                                 enabled_by=user.email)
         db.add(dep)
     else:
-        dep.enabled, dep.version, dep.params, dep.backtest_run_id, dep.enabled_by = True, s.version, run.params, run.id, user.email
+        dep.enabled, dep.version, dep.params, dep.backtest_run_id, dep.enabled_by = \
+            True, s.version, params, (run.id if run else None), user.email
+        dep.owner_choice = owner_choice
     db.commit()
-    audit(db, user.email, "trading.deploy", strategy=body.strategy, instrument=inst, run_id=run.id, params=run.params)
-    return {"id": dep.id, "enabled": True}
+    audit(db, user.email, "trading.deploy", strategy=body.strategy, instrument=inst, run_id=run.id if run else None,
+          params=params, your_choice=owner_choice, lab_verdict=run.verdict if run else "not tested")
+    return {"id": dep.id, "enabled": True, "your_choice": owner_choice,
+            "note": None if proven else ("Switched on by your choice: the Lab has not proven this strategy. It trades on "
+                                         "paper, demo and signals. Real money keeps its locks.")}
+
+
+@router.get("/api/trading/choosable")
+def choosable(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Every strategy the owner may switch on by choice, with its latest Lab verdict per pair (if any)."""
+    from app.market_data.watch import chosen
+    latest = _latest_runs(db)
+    out = []
+    for s in registry.all_for_lab(db):
+        live_ok = s.timeframe == "H1"
+        out.append({"strategy": s.key, "name": s.name, "timeframe": s.timeframe, "description": s.description,
+                    "live_ok": live_ok, "why_not_live": None if live_ok else "Live trading for this strategy is not switched on yet.",
+                    "verdicts": {inst: r.verdict for (k, inst), r in latest.items() if k == s.key and r.version == s.version}})
+    return {"strategies": out, "instruments": list(chosen(db))}
 
 
 @router.post("/api/trading/deployments/{dep_id}/disable")

@@ -98,7 +98,7 @@ def broker_feed(db: Session):
             acct = brokers.active_account(db)
         if acct is None or time.monotonic() - _feed_failed.get(acct.id, -1e9) < 60:
             return None, []
-        if acct.kind not in ("capital", "metaapi"):  # brokers whose own prices this platform can read
+        if acct.kind not in ("capital", "metaapi", "exness"):  # brokers whose own prices this platform can read
             return None, []
         feed = brokers.broker_for_account(db, acct)
         rows = specs.stored(db, f"account:{acct.id}")

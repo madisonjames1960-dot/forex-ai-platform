@@ -158,3 +158,13 @@ def no_trade_summary(report: list[dict]) -> str:
         return NO_TRADE_TEXT + " No strategy is switched on."
     lines = [f"- {r['pair']} ({r['strategy']}): {r['result']}" for r in report[:12]]
     return NO_TRADE_TEXT + "\n" + "\n".join(lines)
+
+
+def your_choice_practice(plan: dict) -> dict:
+    """A strategy the owner switched on by choice (the Lab has not proven it), on paper, demo or signals."""
+    plan["verdict"] = OWNER_CHOICE
+    conf = plan.get("confidence")
+    plan["verdict_reason"] = ("Practice by your choice: the Lab has not proven this strategy"
+                              + (f" ({conf['trades']} unseen trades so far)." if conf else " (no Lab results for this pair).")
+                              + " Paper, demo and signals only; it builds a real record you can judge it on.")
+    return plan

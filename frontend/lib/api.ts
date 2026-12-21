@@ -232,7 +232,7 @@ export type TradeIdeaList = { asking: boolean; asking_until: string | null; item
 export type SignalList = { on: boolean; balance: number | null; valid_minutes: number; items: SignalRow[] };
 export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
   ai_review: "off" | "advisory" | "veto";
-  params: Record<string, number>; backtest_run_id: number; last_bar_time: string | null };
+  params: Record<string, number>; backtest_run_id: number | null; owner_choice?: boolean; last_bar_time: string | null };
 export type TradingOverview = { account: PaperAccountInfo; price_error: string | null; controls: ControlsState;
   runner: { last_seen: string | null; seconds_ago: number | null; running: boolean; message: string | null };
   open_positions: PositionRow[]; deployments: Deployment[]; label: string;

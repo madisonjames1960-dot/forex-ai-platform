@@ -456,3 +456,18 @@ so SLP is coded as a built-in strategy: `app/strategies/slp.py` (key `slp`, time
 - Chart: picking SLP switches to M15 and draws the newest setup's limit, stop and target.
 - **Live trading for SLP is blocked** (deploy returns 409) until stage 2: live limit orders at each broker.
 - Not in the Lab: news blackout, daily/weekly loss limits (live risk engine). Tests: `test_slp.py` (10). Suite 403.
+
+## Switch on by choice + gold/silver from Exness (Dec 22 2026)
+Owner: the agent kept saying NO TRADE because only Lab-"promising" strategies could be switched on; wants to
+choose from the existing strategies. And gold/silver couldn't trade with Exness linked.
+- `POST /api/trading/deployments {your_choice: true}` switches on any strategy (weak, rejected or never tested).
+  `StrategyDeployment.owner_choice`, `backtest_run_id` nullable (migration `c0d1e2f3a4b5`). Never-tested = strategy
+  defaults. Plans say "YOUR CHOICE" on paper/demo/signals. **Never real money**: cycle records `no_edge`, and approval
+  of an idea on a live account is refused — even with "real money before proof" on. `GET /api/trading/choosable`.
+  Trading page: "Use anyway" on non-passing rows, "Switch on by my choice" picker (`components/ChooseStrategy.tsx`).
+  SLP excluded until its live stage. Agent's NO TRADE text now tells the owner about this option.
+- Gold/silver: the platform's data account (OANDA) doesn't price them for this setup, and only Capital.com/MetaTrader
+  could lend prices. Exness now lends prices too (`ExnessBroker.get_quotes` from S5 bid/ask candles,
+  `get_candles`/`get_candles_page` from `/v1/market-data/.../candles`), in `broker_feed` and `price_account`.
+  History downloads and charts for gold use it. **Not tested with the real Exness key** (fake server only).
+- Tests: `test_your_choice.py` (3), Exness price test. Suite 407.

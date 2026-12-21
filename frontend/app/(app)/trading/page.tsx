@@ -6,6 +6,7 @@ import { CONTROLS_EVENT } from "@/components/Controls";
 import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
 import { StopSuggestionsCard } from "@/components/StopSuggestions";
+import { ChooseStrategy } from "@/components/ChooseStrategy";
 import { MemoryView, PlanView } from "@/components/TradePlan";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
@@ -223,7 +224,7 @@ export default function TradingPage() {
       </Card>
 
       <Card title="Strategies">
-        <p className="mb-3 text-sm text-muted">Only strategy and pair combinations whose latest Lab verdict is <span className="text-up">Promising</span> can be switched on. Win rates come from prices each strategy never saw while it was tuned. R is the amount risked on a trade, so +0.20R means an average gain of a fifth of that.</p>
+        <p className="mb-3 text-sm text-muted">Combinations whose latest Lab verdict is <span className="text-up">Promising</span> switch on as proven. Any other strategy can be switched on by your choice (practice only, see below). Win rates come from prices each strategy never saw while it was tuned. R is the amount risked on a trade, so +0.20R means an average gain of a fifth of that.</p>
         {eligible.data?.items.length === 0 && <p className="text-sm text-muted">No Lab results yet. <Link href="/lab" className="text-accent-2 underline">Run a test in the Strategy Lab</Link>.</p>}
         <ul className="divide-y divide-line/60">
           {eligible.data?.items.map((e) => {
@@ -248,12 +249,24 @@ export default function TradingPage() {
                 <span className="ml-auto">
                   {on && dep ? <Button variant="ghost" disabled={busy} onClick={() => act(() => post(`/api/trading/deployments/${dep.id}/disable`), "Strategy switched off.")}>Switch off</Button>
                     : e.eligible ? <Button disabled={busy} onClick={() => act(() => post("/api/trading/deployments", { strategy: e.strategy, instrument: e.instrument }), "Strategy switched on.")}>Switch on</Button>
-                    : <span className="text-xs text-muted">{e.why_not}</span>}
+                    : <span className="flex flex-wrap items-center justify-end gap-2"><span className="text-xs text-muted">{e.why_not}</span>
+                      <Button variant="ghost" disabled={busy}
+                        onClick={() => { if (window.confirm("Switch this on by your choice? The Lab has not passed it. It trades on paper, demo and signals only, never real money.")) act(() => post("/api/trading/deployments", { strategy: e.strategy, instrument: e.instrument, your_choice: true }), "Switched on by your choice (practice only)."); }}>Use anyway</Button></span>}
                 </span>
+                {dep?.owner_choice && on && <span className="w-full"><Badge tone="warn">Your choice, not proven: practice only</Badge></span>}
               </li>
             );
           })}
         </ul>
+        {/* switched on by choice without any Lab test: not in the list above */}
+        {d.deployments.filter((x) => x.enabled && !eligible.data?.items.some((e) => e.strategy === x.strategy && e.instrument === x.instrument)).map((x) => (
+          <div key={x.id} className="flex flex-wrap items-center gap-2 border-t border-line/60 py-2 text-sm">
+            <span className="min-w-40">{x.strategy_name}</span><span className="text-muted">{x.instrument.replace("_", "/")}</span>
+            <Badge tone="warn">{x.owner_choice ? "Your choice, not tested: practice only" : "On"}</Badge>
+            <span className="ml-auto"><Button variant="ghost" disabled={busy} onClick={() => act(() => post(`/api/trading/deployments/${x.id}/disable`), "Strategy switched off.")}>Switch off</Button></span>
+          </div>
+        ))}
+        <ChooseStrategy onDone={() => { ov.refresh(); eligible.refresh(); }} />
       </Card>
 
       <HealthCard />
