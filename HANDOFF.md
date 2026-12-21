@@ -412,3 +412,29 @@ Ask (owner, passing on a user's complaint): add other API-token brokers, gold an
   Demo record, risk limits, live unlock and emergency stop unchanged. `live-lock` also clears it. UI: inside the
   real-money box in Settings → broker accounts (`components/RealUnproven.tsx`). No AI/chat tool for it.
 - Tests: 373 backend pass (7 new in `tests/test_analytics.py`); tsc + next build clean; eslint: only the old cTrader effect error.
+
+## Missed D/E items + your own strategies (Dec 21 2026)
+**Missed items finished (owner said "Build all 4"):**
+- Labels: "Trading on" / "Trading off (analysis only)", card title "Strategies".
+- AI stop suggestions: `trading/stops.py`, `StopSuggestion` (migration `b9c0d1e2f3a4`). The assistant can only SUGGEST a
+  stop move to LESS risk; the owner taps Approve on the Trading page; plain code rechecks it under the execution lock.
+  Expires after 30 min. Tests: `test_stops.py`.
+- Tutor reads plans and memory: assistant tools `get_trade_plans`, `get_trade_memory`.
+- Exness Trader API: `execution/exness_broker.py` (Ed25519 signed requests, access-point discovery on exness.com only,
+  202 + operation polling, stop attached or position closed, sync from close deals). Keys stored encrypted like other
+  brokers; form in Settings. **NOT tested with a real Exness key** — tests use a fake that checks signatures.
+  The API has no demo/real flag: the owner picks the account; real-money locks still apply.
+
+**Your own strategies (owner asked: video not saving, plain words, file, see it on the chart):**
+- Video fix: the video step now uses the backup Gemini models with the long time limit and low media resolution
+  (`ai/llm.py` FallbackGeminiClient had capped every model at 30 s and dropped the video settings). The link is SAVED
+  before the AI runs; if the AI fails, the item stays with the reason and a "Try again" button
+  (`POST /api/lab/custom/{id}/retry`).
+- New: `POST /api/lab/custom/from-text` (plain words, up to 20,000 characters; .txt/.md files are read as text in the
+  browser) and `POST /api/lab/custom/from-file` (PDF only, checked by its first bytes, up to 3.5 MB, sent to Gemini,
+  not stored). Same rule form, same Approve + Lab test before any trading.
+- Chart: `GET /api/lab/custom/signals?strategy=&instrument=` runs the strategy's own code over finished 1-hour candles
+  and returns Buy/Sell points. Pair page → "Show a strategy" draws arrows (drafts too, so you can check them).
+  A marker is not a result; trading still needs the Lab's "promising" verdict.
+- Assistant tools `get_my_strategies`, `get_strategy_on_chart` (read-only).
+- Tests: `test_custom.py` (19), `test_ai.py` video-settings test. Full suite 392 passed.

@@ -803,3 +803,45 @@ def reject_idea(idea_id: int, db: Session = Depends(get_db), user: User = Depend
     except ideas.IdeaError as e:
         raise HTTPException(e.status, str(e))
     return {"idea": ideas.as_dict(idea)}
+
+
+# ---------------- stop-loss suggestions (AI suggests, the user approves, plain code decides) ----------------
+
+def _suggestion_or_404(db: Session, sid: int):
+    from app.db.models import StopSuggestion
+    s = db.get(StopSuggestion, sid)
+    if s is None:
+        raise HTTPException(404, "Suggestion not found.")
+    return s
+
+
+@router.get("/api/stop-suggestions")
+def stop_suggestions(limit: int = 10, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    from app.db.models import StopSuggestion
+    from app.trading import stops
+    stops.expire_old(db, datetime.now(timezone.utc))
+    rows = db.scalars(select(StopSuggestion).order_by(StopSuggestion.id.desc()).limit(min(max(limit, 1), 50))).all()
+    return {"items": [stops.as_dict(s, db.get(Position, s.position_id)) for s in rows]}
+
+
+@router.post("/api/stop-suggestions/{sid}/approve")
+def approve_stop(sid: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Only a person's tap reaches this: the chat AI has no tool for it."""
+    from app.trading import stops
+    s = _suggestion_or_404(db, sid)
+    try:
+        pos = stops.approve(db, s, _quotes(db)[0], datetime.now(timezone.utc), user.email)
+    except stops.StopError as e:
+        raise HTTPException(e.status, str(e))
+    return {"suggestion": stops.as_dict(s, pos), "position": _pos(pos)}
+
+
+@router.post("/api/stop-suggestions/{sid}/reject")
+def reject_stop(sid: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.trading import stops
+    s = _suggestion_or_404(db, sid)
+    try:
+        stops.reject(db, s, datetime.now(timezone.utc), user.email)
+    except stops.StopError as e:
+        raise HTTPException(e.status, str(e))
+    return {"suggestion": stops.as_dict(s, db.get(Position, s.position_id))}

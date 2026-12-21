@@ -193,7 +193,7 @@ def decisions(db):
 
 def test_hidden_without_token(client, auth):
     d = client.get("/api/brokers", headers=auth).json()
-    assert d["kinds"] == {"oanda": True, "capital": True, "metaapi": False, "ctrader": False}
+    assert d["kinds"] == {"oanda": True, "capital": True, "exness": True, "metaapi": False, "ctrader": False}
     assert connect(client, auth).status_code == 403
 
 

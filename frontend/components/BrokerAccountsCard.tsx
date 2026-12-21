@@ -7,7 +7,7 @@ import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "./ui";
 
 const input = "w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none";
 type Env = "practice" | "live";
-const KIND_NAMES: Record<BrokerKind, string> = { oanda: "OANDA", capital: "Capital.com", metaapi: "MetaTrader 4/5", ctrader: "cTrader" };
+const KIND_NAMES: Record<BrokerKind, string> = { oanda: "OANDA", capital: "Capital.com", exness: "Exness", metaapi: "MetaTrader 4/5", ctrader: "cTrader" };
 
 // Your own broker accounts. Keys and passwords are sent once and never shown again.
 export default function BrokerAccountsCard() {
@@ -18,6 +18,7 @@ export default function BrokerAccountsCard() {
   const [form, setForm] = useState({ account_id: "", token: "", label: "" });
   const [mt, setMt] = useState({ platform: "mt5" as "mt4" | "mt5", login: "", password: "", server: "", label: "" });
   const [cap, setCap] = useState({ identifier: "", api_key: "", password: "", account_id: "", label: "" });
+  const [ex, setEx] = useState({ account_id: "", api_key: "", private_key: "", gateway: "https://api.exness.com", label: "" });
   const [unlock, setUnlock] = useState({ open: false, password: "", confirm_text: "" });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -89,12 +90,17 @@ export default function BrokerAccountsCard() {
         ? await api<BrokerAccount & { foreign_trades: number; connecting?: boolean }>("/api/brokers/capital", {
           method: "POST", body: JSON.stringify({ environment: env, ...cap }),
         })
+        : kind === "exness"
+        ? await api<BrokerAccount & { foreign_trades: number; connecting?: boolean }>("/api/brokers/exness", {
+          method: "POST", body: JSON.stringify({ environment: env, ...ex }),
+        })
         : await api<BrokerAccount & { foreign_trades: number; connecting?: boolean }>("/api/brokers", {
           method: "POST", body: JSON.stringify({ kind: "oanda", environment: env, ...form }),
         });
       setForm({ account_id: "", token: "", label: "" });
       setMt({ platform: "mt5", login: "", password: "", server: "", label: "" });
       setCap({ identifier: "", api_key: "", password: "", account_id: "", label: "" });
+      setEx({ account_id: "", api_key: "", private_key: "", gateway: "https://api.exness.com", label: "" });
       setOpen(false);
       if (r.connecting) return `Added ${r.label || r.account_id}. MetaTrader is still connecting to your broker; this can take a few minutes. Press Check later.`;
       const extra = r.foreign_trades > 0 ? ` Note: it already has ${r.foreign_trades} open trade(s) made outside this app. The bot leaves them alone.` : "";
@@ -211,6 +217,27 @@ export default function BrokerAccountsCard() {
                   <input className={`${input} mt-1`} maxLength={80} value={cap.label} onChange={(e) => setCap({ ...cap, label: e.target.value })} placeholder="My Capital.com demo" />
                 </label>
                 <p className="text-xs text-muted">Checked with Capital.com, then stored encrypted, because Capital.com asks the app to sign in again every 10 minutes. Never shown again. Use this account only for the bot: trades made by hand there stop new bot trades until you check them.</p>
+              </>)}
+              {kind === "exness" && (<>
+                <p className="text-xs text-muted">
+                  Uses the official Exness Trader API. In your Exness Personal Area open Key Management and create an API key with trading read and write access. Only fully verified &quot;Exness trading accounts&quot; can do this; a standard MetaTrader account can&apos;t (use MetaTrader 4/5 for that). Exness gives you a key id and a private key: paste both here, never in chat.
+                </p>
+                <label className="block text-xs text-muted">Exness trading account number
+                  <input className={`${input} mt-1`} required inputMode="numeric" value={ex.account_id} onChange={(e) => setEx({ ...ex, account_id: e.target.value.trim() })} placeholder="12345678" autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">API key id
+                  <input className={`${input} mt-1`} required value={ex.api_key} onChange={(e) => setEx({ ...ex, api_key: e.target.value.trim() })} placeholder="exnsk-..." autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">Private key (128-character key or the PEM text)
+                  <textarea className={`${input} mt-1 h-20 font-mono text-xs`} required value={ex.private_key} onChange={(e) => setEx({ ...ex, private_key: e.target.value })} autoComplete="off" spellCheck={false} />
+                </label>
+                <label className="block text-xs text-muted">Gateway address (from Key Management; leave as is if unsure)
+                  <input className={`${input} mt-1`} required value={ex.gateway} onChange={(e) => setEx({ ...ex, gateway: e.target.value.trim() })} autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">Name (optional)
+                  <input className={`${input} mt-1`} maxLength={80} value={ex.label} onChange={(e) => setEx({ ...ex, label: e.target.value })} placeholder="My Exness demo" />
+                </label>
+                <p className="text-xs text-muted">Checked with Exness, then stored encrypted and never shown again. Exness doesn&apos;t say through its API whether an account is demo or real, so choose correctly above. New connection: not yet tested with a real Exness account, so start with a demo account and tiny risk.</p>
               </>)}
               {kind === "metaapi" && (<>
                 <p className="text-xs text-muted">

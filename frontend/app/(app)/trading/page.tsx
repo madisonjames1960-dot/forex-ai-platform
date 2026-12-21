@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
+import { StopSuggestionsCard } from "@/components/StopSuggestions";
 import { MemoryView, PlanView } from "@/components/TradePlan";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
@@ -84,13 +85,13 @@ export default function TradingPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">{live ? `Real-Money Trading (${bi?.title})` : d.broker.real_broker ? `Practice Trading (${bi?.title ?? "broker"})` : "Paper Trading"}</h1>
+          <h1 className="text-2xl font-semibold">{live ? `Real-Money Trading (${bi?.title})` : d.broker.real_broker ? `Practice Trading (${bi?.title ?? "broker"})` : d.broker.name === "signals" ? "Signals" : "Paper Trading"}</h1>
           <p className="text-sm text-muted">{d.label}</p>
         </div>
         <div className="flex gap-2">
           {d.controls.mode === "paper"
-            ? <Button variant="ghost" disabled={busy} onClick={() => setMode("analysis_only")}>{live ? "Stop real-money trading" : d.broker.real_broker ? "Stop practice trading" : "Stop paper trading"}</Button>
-            : <Button disabled={busy} onClick={() => setMode("paper")}>{live ? "Start real-money trading" : d.broker.real_broker ? "Start practice trading" : "Start paper trading"}</Button>}
+            ? <Button variant="ghost" disabled={busy} onClick={() => setMode("analysis_only")}>{live ? "Stop real-money trading" : d.broker.real_broker ? "Stop practice trading" : d.broker.name === "signals" ? "Stop signals" : "Stop paper trading"}</Button>
+            : <Button disabled={busy} onClick={() => setMode("paper")}>{live ? "Start real-money trading" : d.broker.real_broker ? "Start practice trading" : d.broker.name === "signals" ? "Start signals" : "Start paper trading"}</Button>}
           {d.controls.mode === "paper" && !d.controls.new_trades_enabled && !d.controls.emergency_stop &&
             <Button variant="ghost" disabled={busy} onClick={() => act(() => post("/api/system/new-trades", { on: true }), "New trades are on.")}>Allow new trades</Button>}
         </div>
@@ -187,6 +188,7 @@ export default function TradingPage() {
       </Card>
 
       <TradeIdeasCard />
+      <StopSuggestionsCard />
 
       <SignalsCard onBalance={ov.refresh} />
 
@@ -220,7 +222,7 @@ export default function TradingPage() {
         )}
       </Card>
 
-      <Card title="Strategies for paper trading">
+      <Card title="Strategies">
         <p className="mb-3 text-sm text-muted">Only strategy and pair combinations whose latest Lab verdict is <span className="text-up">Promising</span> can be switched on. Win rates come from prices each strategy never saw while it was tuned. R is the amount risked on a trade, so +0.20R means an average gain of a fifth of that.</p>
         {eligible.data?.items.length === 0 && <p className="text-sm text-muted">No Lab results yet. <Link href="/lab" className="text-accent-2 underline">Run a test in the Strategy Lab</Link>.</p>}
         <ul className="divide-y divide-line/60">
@@ -245,7 +247,7 @@ export default function TradingPage() {
                 )}
                 <span className="ml-auto">
                   {on && dep ? <Button variant="ghost" disabled={busy} onClick={() => act(() => post(`/api/trading/deployments/${dep.id}/disable`), "Strategy switched off.")}>Switch off</Button>
-                    : e.eligible ? <Button disabled={busy} onClick={() => act(() => post("/api/trading/deployments", { strategy: e.strategy, instrument: e.instrument }), "Strategy switched on for paper trading.")}>Switch on</Button>
+                    : e.eligible ? <Button disabled={busy} onClick={() => act(() => post("/api/trading/deployments", { strategy: e.strategy, instrument: e.instrument }), "Strategy switched on.")}>Switch on</Button>
                     : <span className="text-xs text-muted">{e.why_not}</span>}
                 </span>
               </li>

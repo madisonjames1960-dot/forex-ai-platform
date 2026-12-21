@@ -527,3 +527,20 @@ class BrokerInstrument(Base):
     refreshed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (Index("uq_broker_instrument", "broker_key", "instrument", unique=True),)
+
+
+class StopSuggestion(Owned, Base):
+    """Phase D: the AI may SUGGEST moving a stop to less risk. Nothing changes until the user taps Approve, and then the
+    plain-code stop rules check it again on a fresh price (stops only ever move to less risk, never across price)."""
+    __tablename__ = "stop_suggestions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    position_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    old_stop: Mapped[float] = mapped_column(Numeric(18, 8))
+    new_stop: Mapped[float] = mapped_column(Numeric(18, 8))
+    reason: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(20), default="assistant")
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)  # pending|approved|rejected|failed|expired
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

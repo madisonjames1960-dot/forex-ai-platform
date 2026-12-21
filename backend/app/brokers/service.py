@@ -20,8 +20,8 @@ from app.trading import state as st
 
 OANDA_ACCOUNT_RE = re.compile(r"^\d{3}-\d{3}-\d{4,12}-\d{3}$")  # e.g. 101-004-1234567-001
 
-KINDS = ("oanda", "ctrader", "metaapi", "capital")
-TITLES = {"oanda": "OANDA", "ctrader": "cTrader", "metaapi": "MetaTrader", "capital": "Capital.com"}
+KINDS = ("oanda", "ctrader", "metaapi", "capital", "exness")
+TITLES = {"oanda": "OANDA", "ctrader": "cTrader", "metaapi": "MetaTrader", "capital": "Capital.com", "exness": "Exness"}
 SIMULATED = ("paper", "signals")  # nothing is sent to a broker
 BROKER_NAMES = set(SIMULATED) | {f"{k}_{e}" for k in KINDS for e in ("practice", "live")}
 
@@ -53,7 +53,7 @@ def label_for(name: str) -> str:
 def kinds_available() -> dict:
     s = get_settings()
     # OANDA and Capital.com need nothing from the platform: each user brings their own API key.
-    return {"oanda": True, "capital": True, "metaapi": bool(s.metaapi_token),
+    return {"oanda": True, "capital": True, "exness": True, "metaapi": bool(s.metaapi_token),
             "ctrader": bool(s.ctrader_client_id and s.ctrader_client_secret)}
 
 
@@ -123,6 +123,14 @@ def broker_for_account(db: Session, row: BrokerAccount) -> RealBroker:
         except ValueError:
             raise BrokerError("Saved Capital.com details can't be read. Connect the account again.")
         return CapitalBroker(db, creds, row.account_id, row.environment, allow_live=live)
+    if row.kind == "exness":
+        from app.execution.exness_broker import ExnessBroker
+        try:
+            creds = json.loads(token)
+        except ValueError:
+            raise BrokerError("Saved Exness details can't be read. Connect the account again.")
+        return ExnessBroker(db, creds | {"access_point": (row.extra or {}).get("access_point")}, row.account_id,
+                            row.environment, allow_live=live)
     if row.kind == "metaapi":
         from app.execution.metaapi_broker import MetaApiBroker
         x = row.extra or {}
@@ -185,6 +193,48 @@ def connect_capital(db: Session, environment: str, identifier: str, api_key: str
     row.token_encrypted, row.token_hint = crypto.encrypt(json.dumps(creds)), api_key[-4:]
     row.extra = {"email_hint": identifier.split("@")[0][:2] + "…@" + identifier.split("@")[1]}
     row.label = (label or "").strip()[:80] or f"Capital.com {'demo' if environment == 'practice' else 'real'}"
+    row.currency, row.checked_at, row.check_error = info["currency"], datetime.now(timezone.utc), None
+    db.commit()
+    return row, info
+
+
+# ---------------- Exness (official Exness Trader API, the user's own key) ----------------
+
+def connect_exness(db: Session, environment: str, account_id: str, api_key: str, private_key: str, gateway: str,
+                   label: str, broker_factory=None) -> tuple[BrokerAccount, dict]:
+    """Adds the user's Exness trading account. The API key id and Ed25519 private key are stored encrypted.
+    Exness's API doesn't say whether an account is demo or real, so the user's choice is recorded as given."""
+    from app.execution.exness_broker import DEFAULT_GATEWAY, ExnessBroker, load_key, safe_origin
+    if environment == "live" and not get_settings().live_trading_enabled:
+        raise BrokerSetupError("Real-money accounts aren't switched on yet. Connect a demo account.", 403)
+    if environment not in ("practice", "live"):
+        raise BrokerSetupError("Choose demo or real money.")
+    account_id, api_key, private_key = account_id.strip(), api_key.strip(), private_key.strip()
+    if not re.fullmatch(r"[0-9]{3,20}", account_id):
+        raise BrokerSetupError("The Exness trading account number is digits only.")
+    if not (5 <= len(api_key) <= 200) or any(ord(c) < 33 or ord(c) > 126 for c in api_key):
+        raise BrokerSetupError("That doesn't look like an Exness API key id. Copy it again from Key Management.")
+    try:
+        load_key(private_key)
+        gateway = safe_origin(gateway or DEFAULT_GATEWAY)
+    except BrokerError as e:
+        raise BrokerSetupError(str(e))
+    creds = {"api_key": api_key, "private_key": private_key, "gateway": gateway}
+    make = broker_factory or (lambda c: ExnessBroker(db, c, account_id, environment, allow_live=environment == "live"))
+    try:
+        b = make(creds)
+        access_point = b.host(refresh=True)
+    except BrokerError as e:
+        raise BrokerSetupError(f"Exness didn't accept this: {e}", 502)
+    info = check_account(b)
+    row = db.scalar(select(BrokerAccount).where(BrokerAccount.kind == "exness", BrokerAccount.environment == environment,
+                                                BrokerAccount.account_id == account_id))
+    if row is None:
+        row = BrokerAccount(kind="exness", environment=environment, account_id=account_id)
+        db.add(row)
+    row.token_encrypted, row.token_hint = crypto.encrypt(json.dumps(creds)), api_key[-4:]
+    row.extra = {"access_point": access_point, "gateway": gateway}
+    row.label = (label or "").strip()[:80] or f"Exness {'demo' if environment == 'practice' else 'real'}"
     row.currency, row.checked_at, row.check_error = info["currency"], datetime.now(timezone.utc), None
     db.commit()
     return row, info
@@ -430,6 +480,7 @@ def as_dict(row: BrokerAccount, active_id: int | None) -> dict:
     shown = x.get("login") or row.account_id
     detail = (f"{x.get('platform', '').upper()} · {x.get('server', '')}" if row.kind == "metaapi"
               else f"{x.get('email_hint', '')} · API key ••••{row.token_hint}" if row.kind == "capital"
+              else f"Exness API key ••••{row.token_hint}" if row.kind == "exness"
               else x.get("broker", "") if row.kind == "ctrader" else f"token ••••{row.token_hint}")
     return {"id": row.id, "kind": row.kind, "title": TITLES.get(row.kind, row.kind), "environment": row.environment,
             "label": row.label, "account_id": shown, "detail": detail,

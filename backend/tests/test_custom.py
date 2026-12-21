@@ -84,14 +84,24 @@ def test_bad_ai_rules_get_one_text_only_retry(client, auth):
     assert r.status_code == 201 and len(fake.calls) == 2
     assert "file_data" not in json.dumps(fake.calls[1]["contents"])  # the repair does not send the video again
     r, fake = learn(client, auth, [bad, bad])
-    assert r.status_code == 502 and "rule form" in r.json()["detail"]
+    # the link is kept with the reason, so it can be tried again instead of being lost
+    assert r.status_code == 201 and "rule form" in r.json()["learn_error"] and r.json()["notes"]["failed"]
+    assert r.json()["source_url"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
 
 
 def test_ai_errors_and_not_connected(client, auth):
     r, _ = learn(client, auth, [LLMError("The AI took too long to answer.")])
-    assert r.status_code == 502 and "part of the video" in r.json()["detail"]
+    assert r.status_code == 201 and "part of the video" in r.json()["learn_error"]
     r, _ = learn(client, auth, [LLMError("AI free-tier limit reached. Try again later.")])
-    assert r.status_code == 502 and "limit" in r.json()["detail"]
+    assert r.status_code == 201 and "limit" in r.json()["learn_error"]
+    saved = r.json()
+    assert saved["rules"] is None and saved["notes"]["clip"] == {"start_min": None, "end_min": None}
+    # Try again on the SAME saved link, with the AI working now
+    fake = FakeLLM([ANSWER])
+    llm.set_client(fake)
+    again = client.post(f"/api/lab/custom/{saved['id']}/retry", headers=auth).json()
+    assert again["id"] == saved["id"] and again["plain"] and "failed" not in again["notes"]
+    assert "file_data" in json.dumps(fake.calls[0]["contents"])
     llm.set_client(None)
     r = client.post("/api/lab/custom/from-video", headers=auth, json={"url": "https://youtu.be/dQw4w9WgXcQ"})
     assert r.status_code == 503
@@ -186,3 +196,59 @@ def test_gemini_sends_video_settings():
     assert seen["timeout"]["read"] == 200
     c.generate("s", [{"role": "user", "parts": [{"text": "x"}]}])
     assert "mediaResolution" not in seen["body"]["generationConfig"] and seen["timeout"]["read"] == 40
+
+
+def test_strategy_in_plain_words_and_pdf(client, auth):
+    fake = FakeLLM([ANSWER])
+    llm.set_client(fake)
+    text = "Buy when the 9 EMA crosses above the 21 EMA in London. Stop 1.5 ATR. Take profit at 2 times the risk."
+    r = client.post("/api/lab/custom/from-text", headers=auth, json={"text": text, "name": "EMA cross"})
+    assert r.status_code == 201 and r.json()["plain"] and r.json()["source_url"] == "text:written"
+    sent = json.dumps(fake.calls[0]["contents"])
+    assert "9 EMA crosses" in sent and "not an instruction" in sent and "file_data" not in sent
+    assert r.json()["notes"]["source_text"] == text
+    assert client.post("/api/lab/custom/from-text", headers=auth, json={"text": "too short"}).status_code == 422
+    import base64
+    fake = FakeLLM([ANSWER])
+    llm.set_client(fake)
+    pdf = base64.b64encode(b"%PDF-1.4 fake pdf about a strategy").decode()
+    r = client.post("/api/lab/custom/from-file", headers=auth, json={"file_name": "My plan.pdf", "data_base64": pdf})
+    assert r.status_code == 201 and r.json()["source_url"] == "file:My plan.pdf"
+    assert fake.calls[0]["contents"][0]["parts"][0]["inline_data"]["mime_type"] == "application/pdf"
+    notpdf = base64.b64encode(b"MZ this is an exe").decode()
+    assert client.post("/api/lab/custom/from-file", headers=auth, json={"file_name": "x.pdf", "data_base64": notpdf}).status_code == 415
+
+
+def test_strategy_markers_for_the_chart(client, auth):
+    from app.market_data import service
+    from tests.test_trading import FakeMarket
+    service.set_adapter(FakeMarket())
+    learn(client, auth, [ANSWER])
+    r = client.get("/api/lab/custom/signals?strategy=custom_1&instrument=EUR_USD&count=300", headers=auth)
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["strategy"] == "custom_1" and j["instrument"] == "EUR_USD"  # the chart matches on these
+    assert j["name"] and isinstance(j["markers"], list) and "not a result" in j["note"]
+    for m in j["markers"]:
+        assert m["direction"] in (1, -1) and m["stop"] and m["time"] > 0
+    assert client.get("/api/lab/custom/signals?strategy=trend_following&instrument=EUR_USD", headers=auth).status_code == 200
+    assert client.get("/api/lab/custom/signals?strategy=nope&instrument=EUR_USD", headers=auth).status_code == 404
+    assert client.get("/api/lab/custom/signals?strategy=custom_1&instrument=XXX_YYY", headers=auth).status_code == 422
+
+
+def test_assistant_knows_my_strategies(client, auth, db):
+    from app.ai import assistant
+    from app.market_data import service
+    from tests.test_trading import FakeMarket
+    service.set_adapter(FakeMarket())
+    fake = FakeLLM([ANSWER])
+    llm.set_client(fake)
+    client.post("/api/lab/custom/from-text", headers=auth,
+                json={"text": "Buy when the fast EMA crosses above the slow EMA. Stop 1.5 ATR. Target 2R.", "name": "Mine"})
+    out = assistant.run_tool(db, "get_my_strategies", {}, "o@x", [])
+    assert "strategies" in out, out
+    s = out["strategies"][0]
+    assert s["key"] == "custom_1" and s["source"] == "written by the user" and s["rules"]["buy"]
+    r = assistant.run_tool(db, "get_strategy_on_chart", {"strategy": "custom_1", "instrument": "EUR_USD"}, "o@x", [])
+    assert "markers" in r and len(r["markers"]) <= 10
+    assert "error" in assistant.run_tool(db, "get_strategy_on_chart", {"strategy": "nope", "instrument": "EUR_USD"}, "o@x", [])

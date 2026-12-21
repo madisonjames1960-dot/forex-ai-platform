@@ -1,9 +1,10 @@
 "use client";
 import {
-  CandlestickSeries, ColorType, createChart, IChartApi, IPriceLine, ISeriesApi, LineSeries, LineStyle, UTCTimestamp,
+  CandlestickSeries, ColorType, createChart, createSeriesMarkers, IChartApi, IPriceLine, ISeriesApi, ISeriesMarkersPluginApi,
+  LineSeries, LineStyle, Time, UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useRef } from "react";
-import { CandleBar, decimals, Zone } from "@/lib/api";
+import { CandleBar, decimals, StrategyMarker, Zone } from "@/lib/api";
 
 // EMA for display only (same formula as the backend: seeded with the first n-bar average).
 function emaPoints(bars: CandleBar[], n: number) {
@@ -18,8 +19,8 @@ function emaPoints(bars: CandleBar[], n: number) {
   return out;
 }
 
-export default function CandleChart({ bars, instrument, showEma = true, zones = [], heightClass = "h-[360px] sm:h-[460px]" }: {
-  bars: CandleBar[]; instrument: string; showEma?: boolean; zones?: Zone[]; heightClass?: string;
+export default function CandleChart({ bars, instrument, showEma = true, zones = [], markers = [], heightClass = "h-[360px] sm:h-[460px]" }: {
+  bars: CandleBar[]; instrument: string; showEma?: boolean; zones?: Zone[]; markers?: StrategyMarker[]; heightClass?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -27,6 +28,7 @@ export default function CandleChart({ bars, instrument, showEma = true, zones = 
   const e20 = useRef<ISeriesApi<"Line"> | null>(null);
   const e50 = useRef<ISeriesApi<"Line"> | null>(null);
   const lines = useRef<IPriceLine[]>([]);
+  const marks = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
 
   useEffect(() => {
     if (!box.current) return;
@@ -46,10 +48,12 @@ export default function CandleChart({ bars, instrument, showEma = true, zones = 
     const lineOpts = { lineWidth: 1 as const, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
     e20.current = c.addSeries(LineSeries, { ...lineOpts, color: "#a78bfa" });
     e50.current = c.addSeries(LineSeries, { ...lineOpts, color: "#38bdf8" });
+    marks.current = createSeriesMarkers(candles.current, []);
     chart.current = c;
     return () => {
       c.remove();
       chart.current = candles.current = e20.current = e50.current = null;
+      marks.current = null;
       lines.current = [];
     };
   }, [instrument]);
@@ -69,6 +73,20 @@ export default function CandleChart({ bars, instrument, showEma = true, zones = 
       axisLabelVisible: false, title: `S/R ×${z.touches}`,
     }));
   }, [zones, bars]);
+
+  // Strategy markers: an arrow on each candle where the strategy's rules were met when it closed.
+  // Only markers inside the shown candles are drawn (other timeframes would put them on the wrong bar).
+  useEffect(() => {
+    if (!marks.current) return;
+    const times = new Set(bars.map((b) => b.time));
+    marks.current.setMarkers(markers.filter((m) => times.has(m.time)).map((m) => ({
+      time: m.time as UTCTimestamp,
+      position: m.direction === 1 ? "belowBar" as const : "aboveBar" as const,
+      shape: m.direction === 1 ? "arrowUp" as const : "arrowDown" as const,
+      color: m.direction === 1 ? "#22c55e" : "#ef4444",
+      text: m.direction === 1 ? "Buy" : "Sell",
+    })));
+  }, [markers, bars]);
 
   return <div ref={box} className={`w-full ${heightClass}`} />;
 }

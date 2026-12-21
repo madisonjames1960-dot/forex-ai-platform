@@ -332,3 +332,23 @@ def test_chat_uses_fallback_but_trade_reviews_do_not(client, auth, db, monkeypat
     with pytest.raises(LLMError):
         llm.call(db, "s", [{"role": "user", "parts": [{"text": "x"}]}], json_output=True)  # the decision agent's way
     assert seen == ["gemini-3.1-flash-lite"]
+
+
+def test_video_keeps_its_settings_across_backup_models(clean_health):
+    """The video step uses backup models too, and each one gets the long video time limit and low media resolution
+    (before, the backup client dropped both and cut every model off at 30 seconds)."""
+    bodies, timeouts = [], []
+
+    def handler(req):
+        m = req.url.path.split("/")[-1].split(":")[0]
+        bodies.append((m, json.loads(req.content)))
+        timeouts.append(req.extensions.get("timeout", {}).get("read"))
+        if m == "gemini-3.1-flash-lite":
+            return httpx.Response(503, json={"error": {"message": "high demand"}})
+        return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{"text": "{}"}]}}]})
+    c = llm.FallbackGeminiClient("k", "gemini-3.1-flash-lite", transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    c.generate("s", [{"role": "user", "parts": [{"file_data": {"file_uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}}]}],
+               json_output=True, timeout=95.0, low_media=True)
+    assert [m for m, _ in bodies] == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+    assert all(b["generationConfig"].get("mediaResolution") == "MEDIA_RESOLUTION_LOW" for _, b in bodies)
+    assert timeouts[0] and timeouts[0] > 60  # far longer than the 30-second chat limit

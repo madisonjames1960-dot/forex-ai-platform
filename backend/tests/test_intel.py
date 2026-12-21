@@ -389,8 +389,8 @@ def test_tutor_uses_the_mentor_style_and_has_only_read_tools():
     assert {"get_daily_briefing", "get_market_conditions", "get_strategy_health", "explain_trade_decision",
             "review_closed_trade", "explain_risk", "explain_term"} <= names
     writers = {n for n in names if not n.startswith(("get_", "explain_", "review_"))}
-    # pause and emergency stop make things safer; the trade search only proposes (a person taps Approve)
-    assert writers == {"pause_new_trades", "activate_emergency_stop", "find_trades_for_approval"}
+    # pause and emergency stop make things safer; the trade search and stop suggestion only propose (a person taps Approve)
+    assert writers == {"pause_new_trades", "activate_emergency_stop", "find_trades_for_approval", "suggest_stop_change"}
 
 
 def test_tutor_commands_work_without_ai(client, auth, db, fake, cal_known):

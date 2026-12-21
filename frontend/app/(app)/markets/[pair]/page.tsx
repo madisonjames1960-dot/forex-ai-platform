@@ -6,7 +6,7 @@ import { useCallback, useState } from "react";
 import { alignmentLabel, BiasBadge, CandidateCard, ChecksList, StatusBadge } from "@/components/analysis";
 import TimeframeLadder from "@/components/TimeframeLadder";
 import { Badge, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, CandlesResponse, decimals, PairAnalysis } from "@/lib/api";
+import { api, CandlesResponse, CustomMethod, decimals, PairAnalysis, StrategyInfo, StrategySignals } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const CandleChart = dynamic(() => import("@/components/CandleChart"), { ssr: false });
@@ -28,6 +28,25 @@ export default function PairPage() {
   const a = analysis.data;
   const dp = decimals(pair);
   const tfZones = a && (tf === "D" || tf === "H4" || tf === "H1") ? a.timeframes[tf].zones ?? [] : [];
+
+  // "Show a strategy": built-in strategies and your own (drafts with complete rules too), drawn as Buy/Sell arrows
+  const [strat, setStrat] = useState("");
+  const builtIn = usePolling(() => api<{ strategies: StrategyInfo[] }>("/api/lab/strategies"), 600000, "", "lab-strategies");
+  const mine = usePolling(() => api<{ items: CustomMethod[] }>("/api/lab/custom"), 600000, "", "lab-custom");
+  const options: { key: string; name: string }[] = [
+    ...(mine.data?.items ?? []).filter((m) => m.plain).map((m) => ({ key: m.key, name: `${m.name}${m.status === "draft" ? " (draft)" : ""}` })),
+    ...(builtIn.data?.strategies ?? []).filter((s) => !s.key.startsWith("custom_")).map((s) => ({ key: s.key, name: s.name })),
+  ];
+  // refreshed every 5 minutes so a new arrow shows up soon after a 1-hour candle closes
+  const loadSig = useCallback(() => (strat
+    ? api<StrategySignals>(`/api/lab/custom/signals?strategy=${encodeURIComponent(strat)}&instrument=${pair}&count=500`)
+    : Promise.resolve(null)), [strat, pair]);
+  const signals = usePolling(loadSig, 300000, `${pair}-${strat}`);
+  const sig = strat && signals.data && signals.data.strategy === strat && signals.data.instrument === pair ? signals.data : null;
+  const sigErr = strat && !sig ? signals.error?.message ?? null : null;
+  const sigBusy = !!strat && !sig && !sigErr;
+  const shownMarks = sig && tf === "H1" ? sig.markers : [];
+  const lastMark = sig?.markers.at(-1);
 
   return (
     <div className="space-y-5">
@@ -51,10 +70,33 @@ export default function PairPage() {
             <span><span className="text-accent-2">EMA 20</span> / <span className="text-sky-400">EMA 50</span></span></label>
           <label className="flex items-center gap-1.5"><input type="checkbox" checked={showZones} onChange={(e) => setShowZones(e.target.checked)} className="accent-accent" disabled={tfZones.length === 0} />
             <span className="text-warn">Support/resistance</span>{tfZones.length === 0 && <span>(D, H4, H1 only)</span>}</label>
+          <label className="flex items-center gap-1.5">
+            <span>Show a strategy</span>
+            <select value={strat} onChange={(e) => { setStrat(e.target.value); if (e.target.value) setTf("H1"); }}
+              className="max-w-[14rem] rounded-lg border border-line bg-bg px-2 py-1 text-xs text-ink outline-none focus:border-accent">
+              <option value="">None</option>
+              {options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
+            </select>
+          </label>
         </div>
+        {strat && (
+          <div className="mb-2 text-xs text-muted">
+            {sigBusy && <span>Checking the strategy on recent candles...</span>}
+            {sigErr && <span className="text-down">{sigErr}</span>}
+            {sig && !sigBusy && (
+              <span>
+                <span className="text-up">▲ Buy</span> / <span className="text-down">▼ Sell</span> where &quot;{sig.name}&quot; played out on 1-hour candles:{" "}
+                {sig.markers.length} time{sig.markers.length === 1 ? "" : "s"} in the last {sig.candles_checked ?? 0} candles.
+                {lastMark && <> Latest: {lastMark.direction === 1 ? "Buy" : "Sell"} on {new Date(lastMark.time * 1000).toLocaleString()} (stop {lastMark.stop.toFixed(dp)}{lastMark.target != null ? `, target ${lastMark.target.toFixed(dp)}` : ""}).</>}
+                {tf !== "H1" && <span className="text-warn"> Switch to H1 to see the arrows.</span>}
+                {" "}{sig.note}
+              </span>
+            )}
+          </div>
+        )}
         {error && <ErrorNote error={error} />}
         {shown?.warning && <p className="mb-3 rounded-lg border border-warn/30 bg-warn/10 p-2.5 text-sm text-warn">{shown.warning}</p>}
-        {shown && shown.candles.length > 0 && <CandleChart bars={shown.candles} instrument={pair} showEma={showEma} zones={showZones ? tfZones : []} />}
+        {shown && shown.candles.length > 0 && <CandleChart bars={shown.candles} instrument={pair} showEma={showEma} zones={showZones ? tfZones : []} markers={shownMarks} />}
         {shown && shown.candles.length === 0 && <p className="text-sm text-muted">No candles available.</p>}
         {(loading || (!shown && !error)) && <Skeleton className="h-[360px]" />}
       </Card>

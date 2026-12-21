@@ -7,7 +7,7 @@ import { Card, Dot, Skeleton } from "@/components/ui";
 import { api, RiskUsage, SessionsResponse, SystemStatus, TradingOverview, WatchRow } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
-const MODE_LABEL: Record<string, string> = { analysis_only: "Analysis only", paper: "Paper trading", live: "Live trading" };
+const MODE_LABEL: Record<string, string> = { analysis_only: "Trading off (analysis only)", paper: "Trading on", live: "Trading on" };
 const MODE_NOTE: Record<string, string> = {
   analysis_only: "No orders can be placed in this mode.",
   paper: "Practice trades only. No real money.",

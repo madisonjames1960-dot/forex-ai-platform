@@ -158,7 +158,9 @@ export type Recipe = { long: RuleCondition[]; short: RuleCondition[]; stop: Rule
   max_bars: number | null; sessions: ("asia" | "london" | "new_york")[] };
 export type CustomMethod = { id: number; key: string; name: string; source_url: string; video_title: string | null; summary: string;
   rules: Recipe | null; plain: { buy: string[]; sell: string[]; stop: string; exit: string; sessions: string[] } | null; problem: string | null;
-  notes: { can_copy?: "yes" | "partly" | "no"; why_not?: string[]; unclear?: string[]; assumptions?: string[]; pairs?: string[] };
+  notes: { can_copy?: "yes" | "partly" | "no"; why_not?: string[]; unclear?: string[]; assumptions?: string[]; pairs?: string[];
+    kind?: "video" | "text" | "pdf"; failed?: string; source_text?: string; file_name?: string };
+  learn_error?: string;
   status: "draft" | "approved"; version: number; created_at: string | null; updated_at: string | null };
 export type Coverage = { instrument: string; timeframe: string; first: string; last: string; candles: number; with_spread: number };
 export type Job = { id: number; kind: "history_sync" | "backtest"; params: Record<string, unknown>; status: "queued" | "running" | "done" | "failed" | "cancelled";
@@ -296,7 +298,7 @@ export type RiskMeter = { name: string; used: number; limit: number; unit: strin
 export type RiskUsage = { meters: RiskMeter[]; currency_exposure: { currency: string; positions: number; limit: number }[];
   risk_per_trade_pct: number; account: PaperAccountInfo };
 
-export type BrokerKind = "oanda" | "capital" | "ctrader" | "metaapi";
+export type BrokerKind = "oanda" | "capital" | "exness" | "ctrader" | "metaapi";
 export type BrokerAccount = {
   id: number; kind: BrokerKind; title: string; environment: "practice" | "live"; label: string; account_id: string; detail: string;
   broker: string; token_hint: string; currency: string | null; checked_at: string | null; check_error: string | null; active: boolean;
@@ -305,9 +307,15 @@ export type BrokerAccounts = { accounts: BrokerAccount[]; broker: string; server
   live_problem?: string | null; kinds: Record<BrokerKind, boolean> };
 
 // "oanda_live" -> { title: "OANDA", live: true }. Paper -> null.
-const BROKER_TITLES: Record<string, string> = { oanda: "OANDA", ctrader: "cTrader", metaapi: "MetaTrader" };
+const BROKER_TITLES: Record<string, string> = { oanda: "OANDA", ctrader: "cTrader", metaapi: "MetaTrader", capital: "Capital.com", exness: "Exness" };
 export function brokerInfo(name: string | null | undefined): { title: string; live: boolean } | null {
   if (!name || name === "paper" || name === "signals") return null;
   const i = name.lastIndexOf("_");
   return { title: BROKER_TITLES[name.slice(0, i)] ?? name.slice(0, i), live: name.slice(i + 1) === "live" };
+}
+
+export interface StrategyMarker { time: number; direction: 1 | -1; price: number; stop: number; target: number | null; reason: string }
+export interface StrategySignals {
+  strategy: string; name: string; instrument: string; timeframe?: string; markers: StrategyMarker[];
+  candles_checked?: number; note: string;
 }

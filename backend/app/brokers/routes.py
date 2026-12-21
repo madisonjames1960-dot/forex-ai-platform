@@ -105,6 +105,29 @@ def connect_capital(body: CapitalIn, db: Session = Depends(get_db), user: User =
     return svc.as_dict(row, None) | {"foreign_trades": info.get("foreign_trades") or 0}
 
 
+class ExnessIn(BaseModel):
+    environment: Literal["practice", "live"] = "practice"
+    account_id: str = Field(min_length=3, max_length=20)
+    api_key: str = Field(min_length=5, max_length=200)
+    private_key: str = Field(min_length=64, max_length=4000)
+    gateway: str = Field(default="https://api.exness.com", max_length=200)
+    label: str = Field(default="", max_length=80)
+
+
+@router.post("/exness", status_code=201)
+def connect_exness(body: ExnessIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Adds an Exness trading account through the official Exness Trader API with the user's own key."""
+    try:
+        row, info = svc.connect_exness(db, body.environment, body.account_id, body.api_key, body.private_key,
+                                       body.gateway, body.label)
+    except svc.BrokerSetupError as e:
+        db.rollback()
+        audit(db, user.email, "broker.connect_failed", kind="exness", environment=body.environment)
+        raise HTTPException(e.status, str(e))
+    audit(db, user.email, "broker.connected", kind="exness", environment=row.environment, account=row.account_id)
+    return svc.as_dict(row, None) | {"foreign_trades": info.get("foreign_trades") or 0}
+
+
 @router.get("/ctrader/start")
 def ctrader_start(user: User = Depends(get_current_user)):
     """The cTrader sign-in page to send the user to."""

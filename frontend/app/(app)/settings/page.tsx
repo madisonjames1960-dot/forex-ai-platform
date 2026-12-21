@@ -85,8 +85,8 @@ export default function SettingsPage() {
       <Card title="Operating mode">
         {!s ? <Skeleton className="h-16" /> : (
           <div className="space-y-2 text-sm">
-            <p><span className="font-medium">{s.mode === "paper" ? "Paper trading" : "Analysis only"}</span> <Badge tone="accent">Active</Badge></p>
-            <p className="text-muted">Switch between analysis and paper trading on the <a href="/trading" className="text-accent-2 underline">Trading</a> page. Live trading unlocks only in Phase 7, by you, on this screen, never from chat.</p>
+            <p><span className="font-medium">{s.mode === "paper" ? "Trading on" : "Trading off (analysis only)"}</span> <Badge tone="accent">Active</Badge></p>
+            <p className="text-muted">Turn trading on or off on the <a href="/trading" className="text-accent-2 underline">Trading</a> page. The account you pick (paper, demo, signals or real money) decides what kind of money is used; the banner at the top always shows it. Real money is switched on only by you, below, never from chat.</p>
           </div>
         )}
       </Card>

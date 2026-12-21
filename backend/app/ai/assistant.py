@@ -115,10 +115,28 @@ TOOLS = [
           "connected broker accounts (names, demo or real money, working or not; never any keys)."),
     _tool("get_add_broker_link", "Shows the user a button that opens Settings with the Add account form for this "
           "broker. It changes nothing by itself; the user types their details into the form.",
-          {"broker": {"type": "string", "enum": ["oanda", "capital", "metaapi", "ctrader"]}}, ["broker"]),
+          {"broker": {"type": "string", "enum": ["oanda", "capital", "exness", "metaapi", "ctrader"]}}, ["broker"]),
     _tool("find_trades_for_approval", "The user wants to trade now or today: look for trades from the strategies that "
           "passed the Lab, with every risk check. Each trade found is shown to the user with Approve and Reject buttons; "
           "NOTHING is placed by this tool. Also keeps looking (and alerts the user) until the trading day ends."),
+    _tool("get_trade_plans", "Recent trade plans: verdict (TRADE / PRACTICE ONLY / NO TRADE / YOUR CHOICE), entry zone, "
+          "stop, target, honest confidence from unseen-data Lab results, evidence for/against, news. Use it to explain "
+          "why a trade was or wasn't taken.", {"limit": {"type": "integer"}, "instrument": {"type": "string"}}),
+    _tool("get_trade_memory", "What worked so far, from REAL closed trades only (never invented): results grouped by "
+          "market type, session, plan verdict and confidence, kept apart for paper, demo, real money and signals, plus "
+          "the most recent trades with their market type, slippage and exit.", {"limit": {"type": "integer"}}),
+    _tool("get_my_strategies", "The user's OWN strategies (from a YouTube video, their own words, or a file): name, "
+          "where it came from, the rules in plain English, draft/approved, and anything the AI could not copy. Read-only.",
+          {}),
+    _tool("get_strategy_on_chart", "Where one strategy's rules were met on recent finished 1-hour candles of a pair "
+          "(the same arrows the chart shows), newest last. A match is not a result and not a trade.",
+          {"strategy": {"type": "string", "description": "strategy key, e.g. custom_3 or trend_following"},
+           "instrument": {"type": "string", "description": "e.g. EUR_USD"}}, ["strategy", "instrument"]),
+    _tool("suggest_stop_change", "SUGGEST moving one open trade's stop loss to LESS risk (up for a buy, down for a sell). "
+          "Nothing changes until the user taps Approve on the Trading page; plain-code rules check it again then. "
+          "Use get_open_positions first for the id and current stop.",
+          {"position_id": {"type": "integer"}, "new_stop": {"type": "number"}, "reason": {"type": "string"}},
+          ["position_id", "new_stop", "reason"]),
     _tool("pause_new_trades", "SAFE ACTION: stop new trades from opening. Use only when the user asks.",
           {"reason": {"type": "string"}}, ["reason"]),
     _tool("activate_emergency_stop", "SAFE ACTION: switch on the emergency stop. This blocks new trades AND closes every open trade at the market price. Use only when the user clearly asks for the emergency stop.",
@@ -133,6 +151,9 @@ def _quotes(db=None):
 
 NEEDS = {
     "oanda": "OANDA account number and an API token from OANDA's Hub (My Account, Manage API Access).",
+    "exness": "An Exness trading account number plus an API key id and private key from Exness Key Management (official "
+              "Exness Trader API). Only fully verified 'Exness trading accounts' can make API keys; standard MetaTrader "
+              "accounts can't. New: not yet tested with a real Exness account.",
     "capital": "Capital.com sign-in email, an API key from Settings > API integrations, and the password chosen for that key. Forex, gold and silver.",
     "metaapi": "MetaTrader 4 or 5 login number, trading password and server name from the broker. Works with most MetaTrader brokers.",
     "ctrader": "A cTrader ID: the user signs in on cTrader's own page and ticks the accounts to allow.",
@@ -302,6 +323,79 @@ def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list)
             for i in res.get("ideas", []):
                 actions.append(f"idea:{i['id']}")
             return res
+        if name == "get_trade_plans":
+            n = max(1, min(int(args.get("limit", 10)), 30))
+            q = select(Decision).order_by(Decision.id.desc()).limit(200)
+            if args.get("instrument"):
+                q = q.where(Decision.instrument == str(args["instrument"]).upper().replace("/", "_"))
+            out = []
+            for d in db.scalars(q).all():
+                p = (d.proposal or {}).get("plan")
+                if p:
+                    out.append({"decision_id": d.id, "time": d.created_at.isoformat(), "outcome": d.outcome} |
+                               {k: p.get(k) for k in ("verdict", "verdict_reason", "pair", "side", "timeframe", "strategy_name",
+                                                       "entry_zone", "stop", "target", "reward_to_risk", "risk_usd", "regime_text",
+                                                       "evidence_for", "evidence_against", "invalidation", "event_risk", "confidence")})
+                if len(out) >= n:
+                    break
+            return {"plans": out, "note": "Confidence comes only from the Strategy Lab's results on unseen prices."}
+        if name == "get_my_strategies":
+            from app.lab.custom import _out
+            from app.db.models import CustomStrategy
+            rows = db.scalars(select(CustomStrategy).where(CustomStrategy.status != "discarded")
+                              .order_by(CustomStrategy.id.desc()).limit(30)).all()
+            items = []
+            for r in rows:
+                o = _out(r)
+                n = o["notes"]
+                items.append({"key": o["key"], "name": o["name"], "status": o["status"],
+                              "source": "video" if r.source_url.startswith("http") else
+                                        ("file" if r.source_url.startswith("file:") else "written by the user"),
+                              "summary": o["summary"], "rules": o["plain"], "problem": o["problem"],
+                              "not_copied": n.get("why_not"), "unclear": n.get("unclear"),
+                              "not_read_yet": n.get("failed")})
+            return {"strategies": items, "note": "Drafts can be seen on the chart but only approved strategies that pass "
+                                                 "the Strategy Lab can be traded."}
+        if name == "get_strategy_on_chart":
+            from fastapi import HTTPException
+            from app.lab.custom import chart_signals
+            try:
+                r = chart_signals(str(args.get("strategy", "")), str(args.get("instrument", "")), 300, db, None)
+            except HTTPException as e:
+                return {"error": e.detail}
+            return r | {"markers": r["markers"][-10:]}
+        if name == "get_trade_memory":
+            from app.trading.analytics import group, source_of
+            n = max(1, min(int(args.get("limit", 10)), 30))
+            closed = db.scalars(select(Position).where(Position.status == "closed").order_by(Position.closed_at)).all()
+            by_source = {}
+            for src in ("paper", "demo", "real", "signals"):
+                ps = [p for p in closed if source_of(p.broker) == src]
+                if not ps:
+                    continue
+                mem = lambda p, k: (p.memory or {}).get(k) or "not recorded"  # noqa: E731
+                by_source[src] = {"trades": len(ps),
+                                  "by_market_type": group(ps, lambda p: mem(p, "regime")),
+                                  "by_session": group(ps, lambda p: ", ".join((p.memory or {}).get("sessions") or []) or "not recorded"),
+                                  "by_plan_verdict": group(ps, lambda p: mem(p, "plan_verdict")),
+                                  "by_confidence": group(ps, lambda p: mem(p, "confidence"))}
+            recent = [{"position_id": p.id, "pair": p.instrument.replace("_", "/"), "source": source_of(p.broker),
+                       "strategy": p.strategy, "r": None if p.r is None else float(p.r), "exit": p.exit_reason,
+                       "market_type": (p.memory or {}).get("regime"), "entry_slippage_pips": (p.memory or {}).get("slippage_pips"),
+                       "closed_at": p.closed_at.isoformat() if p.closed_at else None} for p in closed[-n:][::-1]]
+            return {"by_source": by_source, "recent": recent,
+                    "note": "From real closed trades only. Trades opened before trade memory existed show 'not recorded'. "
+                            "Few trades say very little; don't draw conclusions from under 30."}
+        if name == "suggest_stop_change":
+            from app.trading import stops
+            try:
+                sug = stops.suggest(db, int(args["position_id"]), float(args["new_stop"]), str(args.get("reason", "")),
+                                    _quotes(db), datetime.now(timezone.utc))
+            except stops.StopError as e:
+                return {"done": False, "why": str(e)}
+            actions.append("link:/trading|Review the stop change")
+            return {"done": True, "suggestion_id": sug.id, "note": "Waiting for the user's Approve on the Trading page. "
+                    "Nothing has changed yet; the stop rules are checked again when they approve."}
         if name == "pause_new_trades":
             s = st.system_state(db)
             s.new_trades_enabled = False

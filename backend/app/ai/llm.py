@@ -146,13 +146,21 @@ class FallbackGeminiClient(LLMClient):
 
     def generate(self, system, contents, tools=None, json_output=False, temperature=0.2, timeout: float | None = None,
                  low_media: bool = False):
+        """timeout: the whole budget for this question across all models (videos need far longer than chat).
+        Each model gets what is left of it. low_media is passed on (video read at low resolution)."""
         import time as _t
         last: LLMError | None = None
+        deadline = _t.monotonic() + (timeout or self._timeout * 3)
+        per_model = timeout or self._timeout
         for attempt in range(2):
             for m in self._order():
+                left = deadline - _t.monotonic()
+                if left < 5:
+                    break
                 try:
-                    resp = GeminiClient(self._key, m, self._timeout, self._transport).generate(
-                        system, contents, tools, json_output, temperature)
+                    resp = GeminiClient(self._key, m, min(per_model, left), self._transport).generate(
+                        system, contents, tools, json_output, temperature, timeout=min(per_model, left),
+                        low_media=low_media)
                 except LLMError as e:
                     self.tried.append((m, e.status))
                     if e.status in (401, 403):
