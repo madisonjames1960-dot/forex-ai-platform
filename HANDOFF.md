@@ -331,3 +331,25 @@ Owner's 4 extras: trade management, losing-streak pause, weekend guard, demo rec
 - **Demo record before real money** (`min_demo_trades` 20, min 10): real-money orders need that many closed
   paper/practice trades of the same strategy+pair, average R > 0 and ≥ half the Lab's unseen-data expectancy.
 - Not done (owner to decide): an always-on worker for M5/M15 strategies (free Vercel cron = 5 min, H1 only).
+
+## More brokers + every pair (Dec 21 2026, branch more-brokers-all-pairs)
+Ask (owner, passing on a user's complaint): add other API-token brokers, gold and silver, every pair open to the bot.
+- Found: MetaApi and cTrader were built (Stage 5) but stay hidden until METAAPI_TOKEN / CTRADER_CLIENT_ID +
+  CTRADER_CLIENT_SECRET are set on forex-ai-api; none are set. Pairs: users could pick at most 20, and a pair only
+  trades once a strategy passed the Lab on it (kept: safety gate).
+- **Capital.com** `app/execution/capital_broker.py` (kind `capital`, brokers `capital_practice|capital_live`): each user's
+  login email + API key + API key password stored encrypted (JSON) because sessions last 10 min; session reused for
+  8 min per serverless instance, one re-login on 401. No client order id at Capital.com, so idempotency = an
+  unrecorded open position on the same epic + side opened at/after the signal's candle is ours (adopted, never
+  resent). Fills from /confirms + /positions/{dealId}; closes from /history/activity (level) and
+  /history/transactions (P/L, else estimated from price). Partial close not in the API: close_part keeps the trade
+  whole. Epics: EURUSD style, GOLD, SILVER, BTCUSD. Sizes rounded down to minSizeIncrement, min 1 unit.
+  Same safeguards: live needs server switch + user unlock + demo record; execution guard; reconcile.
+  Tested only against a fake built from Capital.com's public docs (sandbox can't reach it). First real check:
+  connect a Capital.com DEMO account, press Check, Refresh instruments.
+- Instruments: up to all catalogue instruments (was 20), "Select all", a status + plain reason per pair
+  (`no_prices | broker | off | trading | ready | needs_lab`), a "why the bot can't trade" list.
+- Chat: tools get_broker_options + get_add_broker_link (button to /settings?add=<kind>); a message that looks like a
+  key/token/password is hidden and never sent to the AI.
+- Previews disabled for this branch in both vercel.json files (backend preview shares the live DB).
+- Tests: 336 backend pass; tsc + next build pass; eslint: 1 pre-existing error in BrokerAccountsCard.tsx (cTrader effect).

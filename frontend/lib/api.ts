@@ -262,7 +262,7 @@ export type RiskMeter = { name: string; used: number; limit: number; unit: strin
 export type RiskUsage = { meters: RiskMeter[]; currency_exposure: { currency: string; positions: number; limit: number }[];
   risk_per_trade_pct: number; account: PaperAccountInfo };
 
-export type BrokerKind = "oanda" | "ctrader" | "metaapi";
+export type BrokerKind = "oanda" | "capital" | "ctrader" | "metaapi";
 export type BrokerAccount = {
   id: number; kind: BrokerKind; title: string; environment: "practice" | "live"; label: string; account_id: string; detail: string;
   broker: string; token_hint: string; currency: string | null; checked_at: string | null; check_error: string | null; active: boolean;

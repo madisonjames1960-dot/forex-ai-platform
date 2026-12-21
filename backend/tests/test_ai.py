@@ -235,3 +235,30 @@ def test_research_and_ai_endpoints(client, auth):
     r = client.post("/api/research", headers=auth).json()
     assert r["summary"] is None and r["findings"]
     assert len(client.get("/api/research", headers=auth).json()["reports"]) == 1
+
+
+# ---------------- brokers in chat ----------------
+
+def test_assistant_explains_brokers_and_opens_the_form_without_keys(client, auth, db):
+    names = {t["name"] for t in assistant.TOOLS}
+    assert {"get_broker_options", "get_add_broker_link"} <= names
+    out = assistant.run_tool(db, "get_broker_options", {}, "me", [])
+    by = {b["broker"]: b for b in out["brokers"]}
+    assert by["capital"]["available_here"] and by["oanda"]["available_here"] and not by["metaapi"]["available_here"]
+    actions = []
+    assert assistant.run_tool(db, "get_add_broker_link", {"broker": "capital"}, "me", actions)["done"] is True
+    assert actions == ["link:/settings?add=capital|Add a Capital.com account"]
+    assert assistant.run_tool(db, "get_add_broker_link", {"broker": "metaapi"}, "me", [])["done"] is False
+    assert "NEVER ask for" in assistant.SYSTEM
+
+
+def test_pasted_key_is_hidden_and_never_sent_to_the_ai(client, auth, db):
+    fake_llm = FakeLLM([])
+    llm.set_client(fake_llm)
+    key = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6-77889900aabbccdd"
+    r = client.post("/api/chat", headers=auth, json={"text": f"here is my oanda api token {key} please add it"}).json()["reply"]
+    assert "hid it" in r["content"] and fake_llm.calls == []
+    msgs = client.get("/api/chat", headers=auth).json()["messages"]
+    assert all(key not in m["content"] for m in msgs) and "[hidden]" in msgs[0]["content"]
+    assert not assistant.looks_like_secret("What is the EUR_USD trend today?")
+    assert not assistant.looks_like_secret("How do I make an API key at Capital.com?")

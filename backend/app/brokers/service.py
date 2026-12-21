@@ -1,4 +1,4 @@
-"""Users' own broker accounts: OANDA, cTrader and MetaTrader 4/5 (through MetaApi), demo (practice) and, when
+"""Users' own broker accounts: OANDA, Capital.com, cTrader and MetaTrader 4/5 (through MetaApi), demo (practice) and, when
 the server allows it, real money (live). Tokens are encrypted."""
 import json
 import re
@@ -20,8 +20,8 @@ from app.trading import state as st
 
 OANDA_ACCOUNT_RE = re.compile(r"^\d{3}-\d{3}-\d{4,12}-\d{3}$")  # e.g. 101-004-1234567-001
 
-KINDS = ("oanda", "ctrader", "metaapi")
-TITLES = {"oanda": "OANDA", "ctrader": "cTrader", "metaapi": "MetaTrader"}
+KINDS = ("oanda", "ctrader", "metaapi", "capital")
+TITLES = {"oanda": "OANDA", "ctrader": "cTrader", "metaapi": "MetaTrader", "capital": "Capital.com"}
 BROKER_NAMES = {"paper"} | {f"{k}_{e}" for k in KINDS for e in ("practice", "live")}
 
 
@@ -51,7 +51,9 @@ def label_for(name: str) -> str:
 
 def kinds_available() -> dict:
     s = get_settings()
-    return {"oanda": True, "metaapi": bool(s.metaapi_token), "ctrader": bool(s.ctrader_client_id and s.ctrader_client_secret)}
+    # OANDA and Capital.com need nothing from the platform: each user brings their own API key.
+    return {"oanda": True, "capital": True, "metaapi": bool(s.metaapi_token),
+            "ctrader": bool(s.ctrader_client_id and s.ctrader_client_secret)}
 
 
 class BrokerSetupError(Exception):
@@ -113,6 +115,13 @@ def broker_for_account(db: Session, row: BrokerAccount) -> RealBroker:
     except crypto.SecretError as e:
         raise BrokerError(str(e))
     live = row.environment == "live"
+    if row.kind == "capital":
+        from app.execution.capital_broker import CapitalBroker
+        try:
+            creds = json.loads(token)
+        except ValueError:
+            raise BrokerError("Saved Capital.com details can't be read. Connect the account again.")
+        return CapitalBroker(db, creds, row.account_id, row.environment, allow_live=live)
     if row.kind == "metaapi":
         from app.execution.metaapi_broker import MetaApiBroker
         x = row.extra or {}
@@ -125,6 +134,59 @@ def broker_for_account(db: Session, row: BrokerAccount) -> RealBroker:
                              s.ctrader_client_secret, save_tokens=lambda old, new: _save_ctrader_tokens(db, old, new),
                              allow_live=live)
     return OandaBroker(db, token, row.account_id, row.environment, allow_live=live)
+
+
+# ---------------- Capital.com (the user's own API key) ----------------
+
+CAPITAL_KEY_RE = re.compile(r"^[A-Za-z0-9]{8,64}$")
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,24}$")
+
+
+def connect_capital(db: Session, environment: str, identifier: str, api_key: str, password: str, account_id: str,
+                    label: str, broker_factory=None) -> tuple[BrokerAccount, dict]:
+    """Adds the user's Capital.com account. The login email, API key and the API key's own password are stored
+    encrypted (Capital.com sessions last 10 minutes, so the platform signs in again by itself)."""
+    from app.execution.capital_broker import CapitalBroker
+    if environment == "live" and not get_settings().live_trading_enabled:
+        raise BrokerSetupError("Real-money accounts aren't switched on yet. Connect a demo account.", 403)
+    if environment not in ("practice", "live"):
+        raise BrokerSetupError("Choose demo or real money.")
+    identifier, api_key, account_id = identifier.strip(), api_key.strip(), (account_id or "").strip()
+    if not EMAIL_RE.match(identifier):
+        raise BrokerSetupError("Type the email you sign in to Capital.com with.")
+    if not CAPITAL_KEY_RE.match(api_key):
+        raise BrokerSetupError("That doesn't look like a Capital.com API key. Copy it again from Settings, API integrations.")
+    if not (1 <= len(password) <= 100):
+        raise BrokerSetupError("Type the password you set for this API key (not always your sign-in password).")
+    if account_id and not re.match(r"^[0-9]{3,30}$", account_id):
+        raise BrokerSetupError("The account ID is a number. Leave it empty to use your main account.")
+    creds = {"identifier": identifier, "api_key": api_key, "password": password}
+    make = broker_factory or (lambda c, a: CapitalBroker(db, c, a, environment, allow_live=environment == "live"))
+    try:
+        body = make(creds, account_id).session_info()
+    except BrokerError as e:
+        raise BrokerSetupError(str(e), 400)
+    accounts = body.get("accounts") or []
+    if account_id and accounts and account_id not in {str(a.get("accountId")) for a in accounts}:
+        raise BrokerSetupError("That account ID isn't on this Capital.com login. Leave it empty to use your main account.")
+    account_id = account_id or str(body.get("currentAccountId") or "")
+    if not account_id:
+        raise BrokerSetupError("Capital.com didn't say which account to use. Type the account ID.", 502)
+    try:
+        info = check_account(make(creds, account_id))
+    except BrokerError as e:
+        raise BrokerSetupError(str(e), 502)
+    row = db.scalar(select(BrokerAccount).where(BrokerAccount.kind == "capital", BrokerAccount.environment == environment,
+                                                BrokerAccount.account_id == account_id))
+    if row is None:
+        row = BrokerAccount(kind="capital", environment=environment, account_id=account_id)
+        db.add(row)
+    row.token_encrypted, row.token_hint = crypto.encrypt(json.dumps(creds)), api_key[-4:]
+    row.extra = {"email_hint": identifier.split("@")[0][:2] + "…@" + identifier.split("@")[1]}
+    row.label = (label or "").strip()[:80] or f"Capital.com {'demo' if environment == 'practice' else 'real'}"
+    row.currency, row.checked_at, row.check_error = info["currency"], datetime.now(timezone.utc), None
+    db.commit()
+    return row, info
 
 
 # ---------------- MetaTrader 4/5 (MetaApi) ----------------
@@ -351,6 +413,7 @@ def as_dict(row: BrokerAccount, active_id: int | None) -> dict:
     x = row.extra or {}
     shown = x.get("login") or row.account_id
     detail = (f"{x.get('platform', '').upper()} · {x.get('server', '')}" if row.kind == "metaapi"
+              else f"{x.get('email_hint', '')} · API key ••••{row.token_hint}" if row.kind == "capital"
               else x.get("broker", "") if row.kind == "ctrader" else f"token ••••{row.token_hint}")
     return {"id": row.id, "kind": row.kind, "title": TITLES.get(row.kind, row.kind), "environment": row.environment,
             "label": row.label, "account_id": shown, "detail": detail,

@@ -110,7 +110,7 @@ def watchlist(db: Session = Depends(get_db), _: User = Depends(get_current_user)
 # ---------------- instruments: catalogue, broker availability and real specs ----------------
 
 class InstrumentsIn(BaseModel):
-    enabled: list[str] = Field(min_length=1, max_length=20)
+    enabled: list[str] = Field(min_length=1, max_length=60)  # every catalogue instrument may be chosen
 
 
 def _instrument_rows(db: Session) -> dict:
@@ -122,19 +122,64 @@ def _instrument_rows(db: Session) -> dict:
     acct = brokers.active_account(db)
     broker_rows = specs.stored(db, f"account:{acct.id}") if acct else {}
     mine = set(chosen(db))
+    passed, live = _trade_readiness(db)
     out = []
     for sym, ins in CATALOGUE.items():
         b = broker_rows.get(sym)
         sv = server.get(sym)
+        priced = sv.available if sv else sym in MAJORS
+        broker_ok = None if not acct or not b else b.available
         out.append({"instrument": sym, "name": display_name(sym), "kind": ins.kind, "kind_label": KINDS[ins.kind],
                     "enabled": sym in mine, "pip": ins.pip, "typical_spread_pips": ins.typical_spread_pips,
                     "max_spread_pips": ins.max_spread_pips, "broker_dependent": ins.broker_dependent,
-                    "priced": (sv.available if sv else sym in MAJORS),
+                    "priced": priced,
                     "broker": None if not acct else ({"available": b.available, "symbol": b.broker_symbol, "specs": b.specs,
-                                                      "checked_at": b.refreshed_at.isoformat()} if b else None)})
+                                                      "checked_at": b.refreshed_at.isoformat()} if b else None),
+                    "passed_strategies": passed.get(sym, 0), "bot_on": live.get(sym, 0),
+                    **_trade_status(sym in mine, priced, broker_ok, acct.label if acct else None,
+                                    passed.get(sym, 0), live.get(sym, 0))})
     return {"instruments": out, "kinds": KINDS, "active_account": acct.label if acct else None,
             "server_checked_at": min((r.refreshed_at for r in server.values()), default=None),
             "note": "Specs come from your broker when known. BTC/USD only appears where the broker lists it."}
+
+
+def _trade_readiness(db: Session) -> tuple[dict, dict]:
+    """Per instrument: how many strategies passed the Lab (latest run 'promising', same version, not rejected as
+    fitted to the past) and how many the bot is switched on for."""
+    from sqlalchemy import select
+    from app.db.models import BacktestRun, StrategyDeployment
+    from app.strategies import registry
+    latest: dict = {}
+    for r in db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc())).all():
+        latest.setdefault((r.strategy, r.instrument), r)
+    passed: dict[str, int] = {}
+    for (key, inst), r in latest.items():
+        s = registry.get(db, key)
+        reject = ((r.summary or {}).get("recommendation") or {}).get("action") == "reject"
+        if r.verdict == "promising" and s is not None and s.version == r.version and not reject:
+            passed[inst] = passed.get(inst, 0) + 1
+    live: dict[str, int] = {}
+    for d in db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all():
+        live[d.instrument] = live.get(d.instrument, 0) + 1
+    return passed, live
+
+
+def _trade_status(chosen: bool, priced: bool, broker_ok: bool | None, broker_label: str | None,
+                  passed: int, bot_on: int) -> dict:
+    """The one plain reason a pair can or can't be traded by the bot right now (first blocker wins)."""
+    if not priced:
+        return {"status": "no_prices", "reason": "The platform's price feed doesn't offer this one, so it can't be watched or traded."}
+    if broker_ok is False:
+        return {"status": "broker", "reason": f"{broker_label or 'Your broker'} doesn't offer this one."}
+    if not chosen:
+        return {"status": "off", "reason": "Switched off in your list. Tick it and save to use it."}
+    if bot_on:
+        return {"status": "trading", "reason": f"The bot is on for {bot_on} strateg{'y' if bot_on == 1 else 'ies'} here."}
+    if passed:
+        return {"status": "ready", "reason": f"{passed} strateg{'y' if passed == 1 else 'ies'} passed the Lab here. "
+                                             "Switch the bot on for it on the Trading page."}
+    return {"status": "needs_lab", "reason": "No strategy has passed a Lab test on this pair yet, so the bot won't "
+                                            "trade it. Download its history and test it on the Lab page."}
 
 
 @router.get("/catalogue")

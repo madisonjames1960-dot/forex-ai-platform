@@ -6,7 +6,7 @@ import { Badge, Button, Card, Dot, ErrorNote, Skeleton } from "./ui";
 
 const input = "w-full rounded-xl border border-line bg-bg px-3 py-2 text-sm text-ink focus:border-accent focus:outline-none";
 type Env = "practice" | "live";
-const KIND_NAMES: Record<BrokerKind, string> = { oanda: "OANDA", metaapi: "MetaTrader 4/5", ctrader: "cTrader" };
+const KIND_NAMES: Record<BrokerKind, string> = { oanda: "OANDA", capital: "Capital.com", metaapi: "MetaTrader 4/5", ctrader: "cTrader" };
 
 // Your own broker accounts. Keys and passwords are sent once and never shown again.
 export default function BrokerAccountsCard() {
@@ -16,11 +16,21 @@ export default function BrokerAccountsCard() {
   const [env, setEnv] = useState<Env>("practice");
   const [form, setForm] = useState({ account_id: "", token: "", label: "" });
   const [mt, setMt] = useState({ platform: "mt5" as "mt4" | "mt5", login: "", password: "", server: "", label: "" });
+  const [cap, setCap] = useState({ identifier: "", api_key: "", password: "", account_id: "", label: "" });
   const [unlock, setUnlock] = useState({ open: false, password: "", confirm_text: "" });
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const d = list.data;
   const kinds = (Object.keys(KIND_NAMES) as BrokerKind[]).filter((k) => k === "oanda" || d?.kinds?.[k]);
+  const hidden = (["metaapi", "ctrader"] as BrokerKind[]).filter((k) => d && !d.kinds?.[k]);
+
+  // The chat assistant can send people here with ?add=<broker> (it never takes keys in chat).
+  useEffect(() => {
+    if (typeof window === "undefined" || !d) return;
+    const want = new URLSearchParams(window.location.search).get("add") as BrokerKind | null;
+    if (want && (want === "oanda" || d.kinds?.[want])) queueMicrotask(() => { setKind(want); setOpen(true); });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!d]);
 
   const run = async (fn: () => Promise<string>) => {
     setBusy(true);
@@ -74,11 +84,16 @@ export default function BrokerAccountsCard() {
         ? await api<BrokerAccount & { foreign_trades: number; connecting?: boolean }>("/api/brokers/metaapi", {
           method: "POST", body: JSON.stringify({ environment: env, ...mt }),
         })
+        : kind === "capital"
+        ? await api<BrokerAccount & { foreign_trades: number; connecting?: boolean }>("/api/brokers/capital", {
+          method: "POST", body: JSON.stringify({ environment: env, ...cap }),
+        })
         : await api<BrokerAccount & { foreign_trades: number; connecting?: boolean }>("/api/brokers", {
           method: "POST", body: JSON.stringify({ kind: "oanda", environment: env, ...form }),
         });
       setForm({ account_id: "", token: "", label: "" });
       setMt({ platform: "mt5", login: "", password: "", server: "", label: "" });
+      setCap({ identifier: "", api_key: "", password: "", account_id: "", label: "" });
       setOpen(false);
       if (r.connecting) return `Added ${r.label || r.account_id}. MetaTrader is still connecting to your broker; this can take a few minutes. Press Check later.`;
       const extra = r.foreign_trades > 0 ? ` Note: it already has ${r.foreign_trades} open trade(s) made outside this app. The bot leaves them alone.` : "";
@@ -175,6 +190,27 @@ export default function BrokerAccountsCard() {
                 </label>
                 <p className="text-xs text-muted">The token is checked with OANDA, then stored encrypted. It is never shown again.</p>
               </>)}
+              {kind === "capital" && (<>
+                <p className="text-xs text-muted">
+                  In Capital.com, open Settings, then API integrations, and generate an API key. You choose a separate password for the key there. Forex, gold and silver can all be traded through it.{env === "live" ? " Use the key from your real account." : " The same key works for your demo account."}
+                </p>
+                <label className="block text-xs text-muted">Capital.com sign-in email
+                  <input className={`${input} mt-1`} required type="email" value={cap.identifier} onChange={(e) => setCap({ ...cap, identifier: e.target.value.trim() })} autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">API key
+                  <input className={`${input} mt-1`} required type="password" value={cap.api_key} onChange={(e) => setCap({ ...cap, api_key: e.target.value.trim() })} autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">API key password (the one you set for this key)
+                  <input className={`${input} mt-1`} required type="password" value={cap.password} onChange={(e) => setCap({ ...cap, password: e.target.value })} autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">Account ID (optional, leave empty for your main account)
+                  <input className={`${input} mt-1`} inputMode="numeric" value={cap.account_id} onChange={(e) => setCap({ ...cap, account_id: e.target.value.trim() })} autoComplete="off" />
+                </label>
+                <label className="block text-xs text-muted">Name (optional)
+                  <input className={`${input} mt-1`} maxLength={80} value={cap.label} onChange={(e) => setCap({ ...cap, label: e.target.value })} placeholder="My Capital.com demo" />
+                </label>
+                <p className="text-xs text-muted">Checked with Capital.com, then stored encrypted, because Capital.com asks the app to sign in again every 10 minutes. Never shown again. Use this account only for the bot: trades made by hand there stop new bot trades until you check them.</p>
+              </>)}
               {kind === "metaapi" && (<>
                 <p className="text-xs text-muted">
                   Works with most brokers that use MetaTrader 4 or 5. Use the login, password and server name your broker gave you for this {env === "live" ? "real" : "demo"} account (the server name is shown in MetaTrader when you log in).
@@ -210,6 +246,9 @@ export default function BrokerAccountsCard() {
                 <Button type="submit" disabled={busy}>{busy ? "Working..." : kind === "ctrader" ? "Connect cTrader" : "Connect"}</Button>
                 <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>Cancel</Button>
               </div>
+              {hidden.length > 0 && (
+                <p className="text-xs text-muted">{hidden.map((k) => KIND_NAMES[k]).join(" and ")} {hidden.length > 1 ? "are" : "is"} built in but not switched on for this platform yet. Ask the owner if you need {hidden.length > 1 ? "them" : "it"}.</p>
+              )}
             </form>
           )}
           {!d.live_available ? <p className="text-xs text-muted">Real-money accounts are not switched on yet.</p> : (

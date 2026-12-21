@@ -32,7 +32,11 @@ function Bubble({ m }: { m: ChatMsg }) {
         {!mine && (m.tools_used.length > 0 || m.actions.length > 0 || m.source === "command") && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {m.source === "command" && <Badge>command</Badge>}
-            {m.actions.map((a) => <Badge key={a} tone="warn">{a}</Badge>)}
+            {m.actions.filter((a) => !a.startsWith("link:")).map((a) => <Badge key={a} tone="warn">{a}</Badge>)}
+            {m.actions.filter((a) => a.startsWith("link:/settings")).map((a) => {
+              const [href, label] = a.slice(5).split("|");
+              return <Link key={a} href={href} className="rounded-lg border border-accent bg-accent/15 px-2.5 py-1 text-xs text-ink">{label || "Open Settings"}</Link>;
+            })}
             {m.tools_used.length > 0 && <span className="text-[11px] text-muted">Data used: {m.tools_used.map((t) => t.replace(/^get_/, "").replace(/_/g, " ")).join(", ")}</span>}
           </div>
         )}

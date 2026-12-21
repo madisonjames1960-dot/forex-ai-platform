@@ -6,12 +6,17 @@ import { api, ApiError } from "@/lib/api";
 type Row = {
   instrument: string; name: string; kind: string; kind_label: string; enabled: boolean; pip: number;
   typical_spread_pips: number; max_spread_pips: number; broker_dependent: boolean; priced: boolean;
+  status: "no_prices" | "broker" | "off" | "trading" | "ready" | "needs_lab"; reason: string;
+  passed_strategies: number; bot_on: number;
   broker: null | { available: boolean; symbol: string | null; checked_at: string;
     specs: { min_units?: number; unit_step?: number; contract_size?: number; margin_rate?: number; source?: string } };
 };
 type Resp = { instruments: Row[]; kinds: Record<string, string>; active_account: string | null; note: string; problems?: string[] };
 
 const ORDER = ["major", "minor", "exotic", "metal", "crypto"];
+const DOT: Record<Row["status"], string> = {
+  trading: "bg-up", ready: "bg-up/60", needs_lab: "bg-warn", off: "bg-line", broker: "bg-down", no_prices: "bg-down",
+};
 
 export default function InstrumentsCard() {
   const [d, setD] = useState<Resp | null>(null);
@@ -40,8 +45,12 @@ export default function InstrumentsCard() {
   if (!d) return <Card title="Instruments"><p className="text-sm text-muted">{msg?.text ?? "Loading..."}</p></Card>;
   const flip = (s: string) => { const n = new Set(on); if (n.has(s)) n.delete(s); else n.add(s); setOn(n); };
   const changed = d.instruments.some((x) => x.enabled !== on.has(x.instrument));
+  const offeredRow = (x: Row) => (x.broker ? x.broker.available : x.priced);
+  const allOffered = d.instruments.filter(offeredRow).map((x) => x.instrument);
+  const allOn = allOffered.every((s) => on.has(s));
+  const blocked = d.instruments.filter((x) => x.enabled && !["trading", "ready"].includes(x.status));
   return (
-    <Card title="Instruments" right={<span className="text-xs text-muted">{on.size} chosen (max 20)</span>}>
+    <Card title="Instruments" right={<span className="text-xs text-muted">{on.size} of {d.instruments.length} chosen</span>}>
       <div className="space-y-4 text-sm">
         <p className="text-muted">Pick what Forex AI watches, analyses and may trade. New trades are blocked on anything switched off.
           {d.active_account ? ` Availability and contract sizes come from ${d.active_account}.` : " Availability comes from the platform's OANDA data account."}</p>
@@ -50,12 +59,13 @@ export default function InstrumentsCard() {
             <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">{d.kinds[k]}</p>
             <div className="flex flex-wrap gap-2">
               {d.instruments.filter((x) => x.kind === k).map((x) => {
-                const offered = x.broker ? x.broker.available : x.priced;
+                const offered = offeredRow(x);
                 return (
                   <button key={x.instrument} type="button" disabled={!offered && !on.has(x.instrument)}
                     onClick={() => { flip(x.instrument); setOpen(x.instrument); }}
-                    title={offered ? `Typical spread ${x.typical_spread_pips} pips` : "Not offered by the broker/data account"}
-                    className={`rounded-lg border px-2.5 py-1.5 text-xs ${on.has(x.instrument) ? "border-accent bg-accent/15 text-text" : "border-line text-muted"} ${!offered ? "line-through opacity-50" : ""}`}>
+                    title={x.reason}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${on.has(x.instrument) ? "border-accent bg-accent/15 text-text" : "border-line text-muted"} ${!offered ? "line-through opacity-50" : ""}`}>
+                    {x.enabled && <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${DOT[x.status]}`} />}
                     {x.name}
                   </button>
                 );
@@ -69,6 +79,7 @@ export default function InstrumentsCard() {
           return (
             <div className="rounded-xl bg-panel-2 p-3 text-xs text-muted">
               <p className="font-medium text-text">{x.name}</p>
+              <p className="text-ink">{x.reason}</p>
               <p>Pip {x.pip} · typical spread {x.typical_spread_pips} pips · trades blocked above {x.max_spread_pips} pips{x.kind === "exotic" ? " · wide spreads, try on demo first" : ""}</p>
               {s ? <p>{s.source}: smallest size {s.min_units} units, step {s.unit_step}{s.contract_size ? `, 1 lot = ${s.contract_size} units` : ""}{s.margin_rate ? `, margin ${(s.margin_rate * 100).toFixed(1)}%` : ""}</p>
                 : <p>{x.priced ? "Broker specs not read yet (press Refresh)." : "Not offered by the data account."}</p>}
@@ -77,10 +88,22 @@ export default function InstrumentsCard() {
           );
         })()}
         <div className="flex flex-wrap gap-2">
-          <Button onClick={save} disabled={busy || !changed || on.size === 0 || on.size > 20}>{busy ? "Saving..." : "Save instruments"}</Button>
+          <Button onClick={save} disabled={busy || !changed || on.size === 0}>{busy ? "Saving..." : "Save instruments"}</Button>
+          <Button variant="ghost" onClick={() => setOn(allOn ? new Set(d.instruments.filter((x) => x.kind === "major").map((x) => x.instrument)) : new Set([...on, ...allOffered]))} disabled={busy}>
+            {allOn ? "Majors only" : "Select all"}</Button>
           <Button variant="ghost" onClick={refresh} disabled={busy}>Refresh broker lists</Button>
         </div>
         {msg && <p className={msg.ok ? "text-up" : "text-down"}>{msg.text}</p>}
+        {blocked.length > 0 && (
+          <div className="rounded-xl bg-panel-2 p-3 text-xs">
+            <p className="mb-1 font-medium text-ink">Why the bot can&apos;t trade some of your pairs yet</p>
+            <ul className="space-y-1 text-muted">
+              {blocked.slice(0, 12).map((x) => <li key={x.instrument}><span className="text-ink">{x.name}:</span> {x.reason}</li>)}
+              {blocked.length > 12 && <li>and {blocked.length - 12} more with the same kind of reason.</li>}
+            </ul>
+          </div>
+        )}
+        <p className="text-xs text-muted">Green dot: the bot can trade it. Amber: it needs a passed Lab test first. Red: no prices or your broker doesn&apos;t offer it. Choosing many pairs makes the Markets page a little slower to load.</p>
         <p className="text-xs text-muted">{d.note}</p>
       </div>
     </Card>

@@ -82,6 +82,29 @@ def connect_metaapi(body: MetaApiIn, db: Session = Depends(get_db), user: User =
     return svc.as_dict(row, None) | {"foreign_trades": info.get("foreign_trades") or 0, "connecting": info.get("connecting")}
 
 
+class CapitalIn(BaseModel):
+    environment: Literal["practice", "live"] = "practice"
+    identifier: str = Field(min_length=3, max_length=254)
+    api_key: str = Field(min_length=8, max_length=64)
+    password: str = Field(min_length=1, max_length=100)
+    account_id: str = Field(default="", max_length=30)
+    label: str = Field(default="", max_length=80)
+
+
+@router.post("/capital", status_code=201)
+def connect_capital(body: CapitalIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Adds a Capital.com account with the user's own API key."""
+    try:
+        row, info = svc.connect_capital(db, body.environment, body.identifier, body.api_key, body.password,
+                                        body.account_id, body.label)
+    except svc.BrokerSetupError as e:
+        db.rollback()
+        audit(db, user.email, "broker.connect_failed", kind="capital", environment=body.environment)
+        raise HTTPException(e.status, str(e))
+    audit(db, user.email, "broker.connected", kind="capital", environment=row.environment, account=row.account_id)
+    return svc.as_dict(row, None) | {"foreign_trades": info.get("foreign_trades") or 0}
+
+
 @router.get("/ctrader/start")
 def ctrader_start(user: User = Depends(get_current_user)):
     """The cTrader sign-in page to send the user to."""

@@ -67,3 +67,38 @@ def test_spec_for_paper_uses_data_account_and_btc_is_blocked_until_listed(client
         assert sp.available is False and "BTC/USD" in sp.note
     finally:
         db.close()
+
+
+def test_every_pair_can_be_chosen_and_each_has_a_plain_reason(client, auth):
+    """A user complaint: only 20 pairs could be chosen and blocked pairs gave no reason."""
+    from app.db.models import StrategyDeployment
+    from app.db.session import get_db
+    from tests.test_trading import promising_run
+
+    def handler(req: httpx.Request):
+        if req.url.path.endswith("/instruments"):
+            return httpx.Response(200, json={"instruments": OANDA_INSTRUMENTS})
+        return httpx.Response(404, json={})
+    service.set_adapter(OandaAdapter("tok", "001", transport=httpx.MockTransport(handler)))
+    client.post("/api/market/catalogue/refresh", headers=auth)
+    every = list(CATALOGUE)
+    r = client.put("/api/market/catalogue", headers=auth, json={"enabled": every})
+    assert r.status_code == 200, r.text
+    rows = {x["instrument"]: x for x in r.json()["instruments"]}
+    assert all(rows[i]["enabled"] for i in every) and len(every) > 20
+    assert rows["USD_ZAR"]["status"] == "no_prices" and "price feed" in rows["USD_ZAR"]["reason"]
+    assert rows["XAU_USD"]["status"] == "needs_lab" and "Lab" in rows["XAU_USD"]["reason"]
+    db = next(get_db())
+    promising_run(db, strategy="trend", inst="XAG_USD")  # not a registered strategy: doesn't count
+    promising_run(db, strategy="breakout", inst="XAU_USD")
+    run = promising_run(db, strategy="breakout", inst="EUR_GBP")
+    db.add(StrategyDeployment(strategy="breakout", instrument="EUR_GBP", version="1.0", params={}, enabled=True,
+                              enabled_by="x", backtest_run_id=run.id))
+    db.commit()
+    rows = {x["instrument"]: x for x in client.get("/api/market/catalogue", headers=auth).json()["instruments"]}
+    assert rows["EUR_GBP"]["status"] == "trading" and rows["EUR_GBP"]["bot_on"] == 1
+    assert rows["XAU_USD"]["status"] == "ready" and rows["XAU_USD"]["passed_strategies"] == 1
+    assert rows["XAG_USD"]["status"] in ("needs_lab", "no_prices")
+    client.put("/api/market/catalogue", headers=auth, json={"enabled": ["EUR_USD"]})
+    rows = {x["instrument"]: x for x in client.get("/api/market/catalogue", headers=auth).json()["instruments"]}
+    assert rows["XAU_USD"]["status"] == "off" and "Switched off" in rows["XAU_USD"]["reason"]

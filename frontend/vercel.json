@@ -13,7 +13,8 @@
   ],
   "git": {
     "deploymentEnabled": {
-      "intelligence-upgrade": false
+      "intelligence-upgrade": false,
+      "more-brokers-all-pairs": false
     }
   }
 }

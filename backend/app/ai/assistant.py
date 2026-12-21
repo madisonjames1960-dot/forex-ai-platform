@@ -7,6 +7,7 @@
 - Slash commands (/status, /positions, /pause, /stop, /help) work without any AI.
 """
 import json
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -41,7 +42,13 @@ TOOLS AND FACTS:
 WHAT YOU CAN DO: only two actions, and only when the user clearly asks: pause new trades, or switch on the
 emergency stop (which also closes all open trades). You CANNOT place, change or close individual trades, release
 the emergency stop, switch trading on, change risk limits or turn on real money. If asked, say so kindly and tell
-them which screen does it (Trading page, Settings > Risk limits). Explanations never change any trade."""
+them which screen does it (Trading page, Settings > Risk limits). Explanations never change any trade.
+
+BROKERS: when the user asks how to add or connect a broker (OANDA, Capital.com, MetaTrader, cTrader), call
+get_broker_options, explain the steps in plain words, and call get_add_broker_link so a button to the right form
+appears under your answer. Only brokers listed as available can be added; for others, say the platform owner has to
+switch them on. NEVER ask for, accept or repeat API keys, tokens or passwords in chat: they are typed only into the
+form in Settings. The bot trades through whichever account the user picks on the Trading page."""
 
 
 def _tool(name, description, props=None, required=None):
@@ -86,6 +93,11 @@ TOOLS = [
           "drawdown, win rate, profit factor, breakout...).", {"term": {"type": "string"}}, ["term"]),
     _tool("get_economic_events_explained", "Upcoming economic news with what each release is, why it matters, what the "
           "market expects, and cautions. The free calendar has no actual results.", {"days": {"type": "integer"}}),
+    _tool("get_broker_options", "Which brokers can be added on this platform, what each one needs, and the user's "
+          "connected broker accounts (names, demo or real money, working or not; never any keys)."),
+    _tool("get_add_broker_link", "Shows the user a button that opens Settings with the Add account form for this "
+          "broker. It changes nothing by itself; the user types their details into the form.",
+          {"broker": {"type": "string", "enum": ["oanda", "capital", "metaapi", "ctrader"]}}, ["broker"]),
     _tool("pause_new_trades", "SAFE ACTION: stop new trades from opening. Use only when the user asks.",
           {"reason": {"type": "string"}}, ["reason"]),
     _tool("activate_emergency_stop", "SAFE ACTION: switch on the emergency stop. This blocks new trades AND closes every open trade at the market price. Use only when the user clearly asks for the emergency stop.",
@@ -98,9 +110,54 @@ def _quotes():
     return _quotes()[0]
 
 
+NEEDS = {
+    "oanda": "OANDA account number and an API token from OANDA's Hub (My Account, Manage API Access).",
+    "capital": "Capital.com sign-in email, an API key from Settings > API integrations, and the password chosen for that key. Forex, gold and silver.",
+    "metaapi": "MetaTrader 4 or 5 login number, trading password and server name from the broker. Works with most MetaTrader brokers.",
+    "ctrader": "A cTrader ID: the user signs in on cTrader's own page and ticks the accounts to allow.",
+}
+
+
+def _broker_options(db: Session) -> dict:
+    from app.brokers.service import TITLES, as_dict, kinds_available
+    from app.core.config import get_settings
+    from app.db.models import BrokerAccount
+    kinds = kinds_available()
+    s = st.system_state(db)
+    rows = db.scalars(select(BrokerAccount).order_by(BrokerAccount.id)).all()
+    mine = []
+    for r in rows:
+        d = as_dict(r, s.broker_account_id if s.broker != "paper" else None)
+        mine.append({k: d[k] for k in ("title", "label", "environment", "currency", "check_error", "active")})
+    return {"brokers": [{"broker": k, "name": TITLES[k], "available_here": bool(kinds.get(k)), "needs": NEEDS[k]} for k in TITLES],
+            "real_money_allowed_on_platform": get_settings().live_trading_enabled,
+            "connected_accounts": mine, "trading_on": s.broker,
+            "where": "Settings > Broker accounts > Add account; then pick the account on the Trading page."}
+
+
+SECRET_RE = re.compile(r"(?=[A-Za-z0-9_-]{20,})(?=[^\s]*\d)(?=[^\s]*[A-Za-z])[A-Za-z0-9_-]{20,}")
+SECRET_WORDS = re.compile(r"\b(api|key|token|password|passwd|secret|login)\b", re.I)
+
+
+def looks_like_secret(text: str) -> bool:
+    """A long key-like string next to words like 'token' or 'password': keep it out of chat and the AI."""
+    return bool(SECRET_WORDS.search(text) and SECRET_RE.search(text))
+
+
 def run_tool(db: Session, name: str, args: dict, user_email: str, actions: list) -> dict:
     now = datetime.now(timezone.utc)
     try:
+        if name == "get_broker_options":
+            return _broker_options(db)
+        if name == "get_add_broker_link":
+            from app.brokers.service import TITLES, kinds_available
+            kind = str(args.get("broker", ""))
+            if kind not in TITLES:
+                return {"error": "Unknown broker."}
+            if not kinds_available().get(kind):
+                return {"done": False, "why": f"{TITLES[kind]} isn't switched on for this platform yet. The owner has to add its keys."}
+            actions.append(f"link:/settings?add={kind}|Add a {TITLES[kind]} account")
+            return {"done": True, "note": "A button to the form is shown under your answer."}
         if name == "get_system_status":
             s = st.system_state(db)
             hb = s.runner_heartbeat_at
@@ -293,6 +350,15 @@ def command(db: Session, text: str, user_email: str) -> tuple[str, list]:
 # ---------------- AI chat ----------------
 
 def chat(db: Session, text: str, user_email: str) -> ChatMessage:
+    if not text.strip().startswith("/") and looks_like_secret(text):
+        db.add(ChatMessage(role="user", content=SECRET_RE.sub("[hidden]", text[:4000]), source="ai"))
+        msg = ChatMessage(role="assistant", source="command", tools_used=[], actions=["link:/settings|Open Broker accounts"],
+                          content="That looks like a key, token or password, so I hid it and didn't send it to the AI. "
+                                  "Please type broker keys only into the form in Settings > Broker accounts. If it was a real "
+                                  "key, it's safest to make a new one at your broker and delete this one.")
+        db.add(msg)
+        db.commit()
+        return msg
     db.add(ChatMessage(role="user", content=text[:4000], source="command" if text.startswith("/") else "ai"))
     db.commit()
     if text.strip().startswith("/"):
