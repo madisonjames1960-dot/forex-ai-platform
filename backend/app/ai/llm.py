@@ -22,7 +22,11 @@ GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
 
 class LLMError(Exception):
-    """Message is safe to show to the user (never contains the key)."""
+    """Message is safe to show to the user (never contains the key). `status` is the AI service's HTTP code, if any."""
+
+    def __init__(self, message: str = "", status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class LLMNotConfigured(LLMError):
@@ -71,21 +75,21 @@ class GeminiClient(LLMClient):
             r = self._client.post(f"/models/{self.model}:generateContent", json=body,
                                   **({"timeout": timeout} if timeout else {}))
         except httpx.TimeoutException:
-            raise LLMError("The AI took too long to answer.")
+            raise LLMError("The AI took too long to answer.", status=408)
         except httpx.HTTPError:
             raise LLMError("Could not reach the AI service.")
         if r.status_code == 429:
-            raise LLMError("AI free-tier limit reached. Try again later.")
+            raise LLMError("AI free-tier limit reached. Try again later.", status=429)
         if r.status_code in (401, 403):
-            raise LLMError("The AI key was rejected. Check GEMINI_API_KEY.")
+            raise LLMError("The AI key was rejected. Check GEMINI_API_KEY.", status=r.status_code)
         if r.status_code == 404:
-            raise LLMError(f"AI model '{self.model}' was not found. Check GEMINI_MODEL.")
+            raise LLMError(f"AI model '{self.model}' was not found. Check GEMINI_MODEL.", status=404)
         if r.status_code >= 400:
             try:
                 msg = r.json().get("error", {}).get("message", "")
             except ValueError:
                 msg = ""
-            raise LLMError(f"AI error {r.status_code}: {msg}"[:300])
+            raise LLMError(f"AI error {r.status_code}: {msg}"[:300], status=r.status_code)
         data = r.json()
         cands = data.get("candidates") or []
         if not cands or not cands[0].get("content"):
@@ -99,6 +103,78 @@ class GeminiClient(LLMClient):
         usage = data.get("usageMetadata") or {}
         return LLMResponse(text, calls, content, int(usage.get("promptTokenCount", 0)),
                            int(usage.get("candidatesTokenCount", 0)))
+
+
+# ---------------- tutor: several models, so one busy model doesn't stop the answer ----------------
+
+FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-3.1-flash-lite")
+BUSY_STATUSES = {408, 429, 500, 502, 503, 504}
+BUSY_FOR_S, RETIRED_FOR_S = 90, 6 * 3600
+_health: dict[str, tuple[str, float]] = {}  # model -> ("busy" | "retired", until monotonic time), per warm server
+
+
+class FallbackGeminiClient(LLMClient):
+    """Tries the configured model, then other Gemini models. A model that is busy (429/5xx), slow, retired (404) or
+    won't take this conversation (400) is skipped at once and the same question goes to the next one. Busy models
+    are remembered for a short while; if every model is busy, it waits briefly and tries them once more."""
+    name = "gemini"
+    CALL_TIMEOUT = 30.0
+    ALL_BUSY_WAIT = 2.0
+
+    def __init__(self, api_key: str, model: str, timeout: float = 40.0, transport: httpx.BaseTransport | None = None,
+                 sleep=None):
+        if not api_key:
+            raise LLMNotConfigured("AI is not connected. Add GEMINI_API_KEY on the server.")
+        import time as _t
+        self._key, self._transport, self._sleep = api_key, transport, sleep or _t.sleep
+        self._timeout = min(timeout, self.CALL_TIMEOUT)
+        self.models = list(dict.fromkeys([model, *FALLBACK_MODELS]))
+        self.model = model
+        self.tried: list[tuple[str, int | None]] = []
+
+    def _order(self) -> list[str]:
+        import time as _t
+        now = _t.monotonic()
+        fresh, busy = [], []
+        for m in self.models:
+            state, until = _health.get(m, ("ok", 0.0))
+            if until <= now:
+                fresh.append(m)
+            elif state == "busy":
+                busy.append(m)
+        return fresh + busy  # retired models are left out until their time is up
+
+    def generate(self, system, contents, tools=None, json_output=False, temperature=0.2, timeout: float | None = None,
+                 low_media: bool = False):
+        import time as _t
+        last: LLMError | None = None
+        for attempt in range(2):
+            for m in self._order():
+                try:
+                    resp = GeminiClient(self._key, m, self._timeout, self._transport).generate(
+                        system, contents, tools, json_output, temperature)
+                except LLMError as e:
+                    self.tried.append((m, e.status))
+                    if e.status in (401, 403):
+                        raise
+                    if e.status == 404:
+                        _health[m] = ("retired", _t.monotonic() + RETIRED_FOR_S)
+                    elif e.status in BUSY_STATUSES or e.status is None:
+                        _health[m] = ("busy", _t.monotonic() + BUSY_FOR_S)
+                    last = e
+                    continue  # 400: this model won't take this conversation; the next one may
+                self.tried.append((m, 200))
+                self.model = m
+                return resp
+            if attempt == 0:
+                self._sleep(self.ALL_BUSY_WAIT)
+                for m, (state, _) in list(_health.items()):
+                    if state == "busy":
+                        del _health[m]  # one more chance for busy models
+        busy = last is not None and (last.status in BUSY_STATUSES or last.status is None)
+        raise LLMError("Google's free AI service is very busy right now, and every AI model I tried was busy. "
+                       "Please try again in a minute." if busy else str(last or "No AI model is available."),
+                       status=last.status if last else None)
 
 
 _override: LLMClient | None = None
@@ -151,8 +227,10 @@ def usage_today(db: Session) -> dict:
             "platform_calls": platform_calls_today(db), "platform_limit": get_settings().ai_daily_call_limit}
 
 
-def call(db: Session, system: str, contents: list[dict], tools=None, json_output=False, **opts) -> LLMResponse:
-    """Budget-checked, counted call. opts (timeout, low_media) are passed only when given."""
+def call(db: Session, system: str, contents: list[dict], tools=None, json_output=False, fallback: bool = False,
+         **opts) -> LLMResponse:
+    """Budget-checked, counted call. opts (timeout, low_media) are passed only when given. fallback=True (the tutor)
+    moves on to other Gemini models when one is busy."""
     row = _row(db)
     if row is None:
         row = AIUsage(day=_today(), calls=0, input_tokens=0, output_tokens=0, errors=0)
@@ -162,7 +240,11 @@ def call(db: Session, system: str, contents: list[dict], tools=None, json_output
         raise LLMError("Your daily AI limit is used up. It resets at midnight UTC.")
     if platform_calls_today(db) >= get_settings().ai_daily_call_limit:
         raise LLMError("The platform's daily AI limit is used up (set by AI_DAILY_CALL_LIMIT). It resets at midnight UTC.")
-    client = get_client()
+    if fallback and _override is None:
+        cfg = get_settings()
+        client = FallbackGeminiClient(cfg.gemini_api_key, cfg.gemini_model, cfg.ai_timeout_seconds)
+    else:
+        client = get_client()
     row.calls += 1
     db.commit()
     try:

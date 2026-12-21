@@ -353,3 +353,8 @@ Ask (owner, passing on a user's complaint): add other API-token brokers, gold an
   key/token/password is hidden and never sent to the AI.
 - Previews disabled for this branch in both vercel.json files (backend preview shares the live DB).
 - Tests: 336 backend pass; tsc + next build pass; eslint: 1 pre-existing error in BrokerAccountsCard.tsx (cTrader effect).
+- Live Dec 21 08:58 UTC (main 3dde10d; API dpl_EbAFuff3WEL55ggfp6ggMp8uoW38, web dpl_BbKouWNhN2KnsdDc7iVHLKhXK43N); health 200, cron tick 200.
+- Tutor 503 fix (branch, not live until owner's yes): Google's gemini-3.1-flash-lite answered 503 "high demand" and the
+  tutor had one model, no retry. llm.call(fallback=True) (assistant chat only) uses FallbackGeminiClient: configured
+  model, then gemini-3.5-flash-lite, gemini-3.5-flash, gemini-2.5-flash; 404 retired 6 h, busy 90 s, one 2 s wait when
+  all busy; plain message instead of the raw error. Decision agent, briefing, research and Lab keep one model.

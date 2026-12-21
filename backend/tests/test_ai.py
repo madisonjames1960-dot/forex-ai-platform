@@ -175,7 +175,7 @@ def test_commands_work_without_ai(client, auth, db):
     r = client.post("/api/chat", headers=auth, json={"text": "/stop"}).json()["reply"]
     assert r["actions"] == ["Emergency stop ON"] and st.system_state(db).emergency_stop
     r = client.post("/api/chat", headers=auth, json={"text": "how am I doing?"}).json()["reply"]
-    assert "not available" in r["content"]
+    assert "couldn't answer" in r["content"] and "/briefing" in r["content"]
     assert len(client.get("/api/chat", headers=auth).json()["messages"]) == 6
 
 
@@ -262,3 +262,73 @@ def test_pasted_key_is_hidden_and_never_sent_to_the_ai(client, auth, db):
     assert all(key not in m["content"] for m in msgs) and "[hidden]" in msgs[0]["content"]
     assert not assistant.looks_like_secret("What is the EUR_USD trend today?")
     assert not assistant.looks_like_secret("How do I make an API key at Capital.com?")
+
+
+# ---------------- tutor: busy models ----------------
+
+def _gemini(statuses):
+    """Fake Gemini: each model answers with the given status (200 = a normal answer)."""
+    seen = []
+
+    def handler(req):
+        m = req.url.path.split("/models/")[1].split(":")[0]
+        seen.append(m)
+        st_ = statuses.get(m, 503)
+        if st_ == 200:
+            return httpx.Response(200, json={"candidates": [{"content": {"role": "model", "parts": [{"text": f"answer from {m}"}]}}]})
+        return httpx.Response(st_, json={"error": {"message": "This model is currently experiencing high demand."}})
+    return handler, seen
+
+
+@pytest.fixture
+def clean_health():
+    llm._health.clear()
+    yield
+    llm._health.clear()
+
+
+def test_tutor_moves_to_the_next_model_when_one_is_busy(clean_health):
+    handler, seen = _gemini({"gemini-3.1-flash-lite": 503, "gemini-3.5-flash-lite": 404, "gemini-3.5-flash": 200})
+    c = llm.FallbackGeminiClient("k", "gemini-3.1-flash-lite", transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    r = c.generate("s", [{"role": "user", "parts": [{"text": "hi"}]}])
+    assert r.text == "answer from gemini-3.5-flash" and c.model == "gemini-3.5-flash"
+    assert seen == ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    # next question skips the busy and retired models at once
+    handler2, seen2 = _gemini({"gemini-3.5-flash": 200})
+    c2 = llm.FallbackGeminiClient("k", "gemini-3.1-flash-lite", transport=httpx.MockTransport(handler2), sleep=lambda s: None)
+    assert c2.generate("s", [{"role": "user", "parts": [{"text": "hi"}]}]).text == "answer from gemini-3.5-flash"
+    assert seen2 == ["gemini-3.5-flash"]
+
+
+def test_tutor_all_busy_waits_once_then_gives_a_plain_message(clean_health):
+    handler, seen = _gemini({})
+    waits = []
+    c = llm.FallbackGeminiClient("k", "gemini-3.1-flash-lite", transport=httpx.MockTransport(handler), sleep=waits.append)
+    with pytest.raises(LLMError) as e:
+        c.generate("s", [{"role": "user", "parts": [{"text": "hi"}]}])
+    assert waits == [2.0] and len(seen) == 2 * len(c.models)
+    assert "very busy" in str(e.value) and "503" not in str(e.value)
+
+
+def test_tutor_bad_key_stops_at_once(clean_health):
+    handler, seen = _gemini({"gemini-3.1-flash-lite": 401})
+    c = llm.FallbackGeminiClient("k", "gemini-3.1-flash-lite", transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    with pytest.raises(LLMError):
+        c.generate("s", [{"role": "user", "parts": [{"text": "hi"}]}])
+    assert seen == ["gemini-3.1-flash-lite"]
+
+
+def test_chat_uses_fallback_but_trade_reviews_do_not(client, auth, db, monkeypatch, clean_health):
+    """Only the tutor moves between models; the trade reviewer keeps its one configured model."""
+    handler, seen = _gemini({"gemini-3.1-flash-lite": 503, "gemini-3.5-flash-lite": 200})
+    real = llm.GeminiClient.__init__
+    monkeypatch.setattr(llm.GeminiClient, "__init__",
+                        lambda self, key, model, timeout=40.0, transport=None: real(self, key, model, timeout, httpx.MockTransport(handler)))
+    monkeypatch.setattr(get_settings(), "gemini_api_key", "k")
+    monkeypatch.setattr(get_settings(), "gemini_model", "gemini-3.1-flash-lite")
+    r = client.post("/api/chat", headers=auth, json={"text": "What is a pip?"}).json()["reply"]
+    assert r["content"] == "answer from gemini-3.5-flash-lite"
+    seen.clear()
+    with pytest.raises(LLMError):
+        llm.call(db, "s", [{"role": "user", "parts": [{"text": "x"}]}], json_output=True)  # the decision agent's way
+    assert seen == ["gemini-3.1-flash-lite"]

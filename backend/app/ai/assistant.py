@@ -374,7 +374,7 @@ def chat(db: Session, text: str, user_email: str) -> ChatMessage:
     used, actions, reply = [], [], ""
     try:
         for _ in range(MAX_STEPS):
-            resp = llm.call(db, SYSTEM, contents, tools=TOOLS)
+            resp = llm.call(db, SYSTEM, contents, tools=TOOLS, fallback=True)
             if not resp.function_calls:
                 reply = resp.text.strip() or "I could not produce an answer."
                 break
@@ -388,7 +388,8 @@ def chat(db: Session, text: str, user_email: str) -> ChatMessage:
         else:
             reply = "I needed too many steps to answer. Please ask a narrower question."
     except llm.LLMError as e:
-        reply = f"The AI is not available: {e} You can still use commands: {HELP}"
+        reply = (f"Sorry, I couldn't answer that just now. {e}\n\n"
+                 "These still work without the AI: /briefing (today's market), /status, /account, /positions.")
     msg = ChatMessage(role="assistant", content=reply, tools_used=list(dict.fromkeys(used)), actions=actions, source="ai")
     db.add(msg)
     db.commit()
