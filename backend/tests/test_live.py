@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.trading.cycle import run_cycle
 from tests import conftest
 from tests.test_brokers import ANN_ACCOUNT, ANN_TOKEN, PW, connect, oanda_accounts, user  # noqa: F401
-from tests.test_trading import NOW, allow_unknown_calendar, fake, promising_run  # noqa: F401
+from tests.test_trading import NOW, PROVEN_SUMMARY, allow_unknown_calendar, fake, promising_run  # noqa: F401
 
 LIVE_ACCOUNT = "001-001-1111111-001"
 
@@ -85,7 +85,7 @@ def test_live_trades_then_switch_off_keeps_managing(client, auth, fake, oanda_ac
     assert client.post("/api/system/broker", headers=ann, json={"broker": "oanda_live", "account": live}).status_code == 200
     db = next(get_db())
     with as_user(db, me):
-        promising_run(db)
+        promising_run(db, summary=PROVEN_SUMMARY)  # real money needs a statistically proven edge (trade plan)
     db.close()
     assert client.post("/api/trading/deployments", headers=ann, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
     allow_unknown_calendar(client, ann)

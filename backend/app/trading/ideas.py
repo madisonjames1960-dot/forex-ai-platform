@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.audit import audit
 from app.db.models import Decision, StrategyDeployment, TradeIdea
 from app.market_data.instruments import CATALOGUE, lots
+from app.trading import plan as plan_mod
 from app.trading import state as st
 
 IDEA_MINUTES = 10        # an idea is a price at a moment: after this, ask again for a fresh one
@@ -101,7 +102,7 @@ def as_dict(i: TradeIdea, quotes: dict | None = None) -> dict:
             "side": "Buy" if i.direction == 1 else "Sell", "direction": i.direction, "strategy": i.strategy,
             "entry": round(entry, dp), "stop": round(stop, dp), "target": None if i.target is None else round(float(i.target), dp),
             "units": i.units, "lots": lots(i.instrument, i.units), "risk_usd": float(i.risk_usd), "reason": i.reason,
-            "odds": odds_text((i.proposal or {}).get("tested")), "broker": i.broker,
+            "odds": odds_text((i.proposal or {}).get("tested")), "plan": (i.proposal or {}).get("plan"), "broker": i.broker,
             "real_money": i.broker.endswith("_live"), "signals": i.broker == "signals",
             "price_now": None if now_px is None else round(float(now_px), dp),
             "created_at": i.created_at.isoformat(), "expires_at": i.expires_at.isoformat(),
@@ -122,7 +123,8 @@ def find_now(db: Session, now: datetime, actor: str) -> dict:
         blockers.append("Your emergency stop is on, so no trade can open. To release it, tap Release stop in the "
                         "sidebar and then tap OK in the box that asks \"Release the emergency stop?\".")
     if blockers:
-        return {"ok": False, "why": "No signal right now.\n\n" + "\n\n".join(blockers), "ideas": [], "checked": []}
+        return {"ok": False, "why": "No signal right now.\n\n" + "\n\n".join(blockers), "ideas": [], "checked": [],
+                "verdict": "NO TRADE", "no_trade_text": plan_mod.NO_TRADE_TEXT + "\n" + "\n".join(blockers)}
     until = start_window(db, now, actor)
     expire_old(db, now)
     quotes, _ = _quotes(db)
@@ -145,6 +147,8 @@ def find_now(db: Session, now: datetime, actor: str) -> dict:
         f"{TITLES.get(kind_of(s.broker), s.broker)} {'REAL MONEY' if s.broker.endswith('_live') else 'demo'}")
     return {"ok": True, "ideas": ideas, "checked": report, "asking_until": until.isoformat(), "account": where,
             "no_trade": not ideas,
+            "verdict": "TRADE" if ideas else "NO TRADE",
+            "no_trade_text": None if ideas else plan_mod.no_trade_summary(report),
             "note": ("Each trade waits for your Approve or Reject. Until the trading day ends, the bot keeps looking and "
                      "sends an alert when it finds one. Nothing is placed without your tap.")}
 
@@ -177,7 +181,8 @@ def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_rea
     """The user tapped Approve. Every check runs again on fresh prices before anything is sent."""
     from app.execution.oanda_broker import BrokerError, BrokerRejected, BrokerUncertain, RealBroker
     from app.execution.broker import SignalBroker
-    from app.trading.cycle import _quotes, broker_check, make_broker, risk_check
+    from app.trading.cycle import _exec_lock, _quotes, broker_check, make_broker, risk_check
+    from app.execution.lock import ExecutionBusy
     if idea.status != "pending":
         raise IdeaError(409, f"This trade idea is already {idea.status}.")
     if now > idea.expires_at:
@@ -221,16 +226,22 @@ def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_rea
             _end(db, idea, "failed", f"A safety check said no at approval: {failed}"[:500], now)
             raise IdeaError(409, f"A safety check said no when you approved, so nothing was placed: {failed}")
         if isinstance(broker, RealBroker):
-            coid = f"fxai-i{idea.id}-{int(now.timestamp())}"
+            coid = f"fxai-i{idea.id}"  # stable: a second tap can never become a second real order
         elif isinstance(broker, SignalBroker):
             coid = f"signal:idea:{idea.id}"
         else:
             coid = f"paper:idea:{idea.id}"
         meta = {"strategy": idea.strategy, "version": idea.version, "reason": idea.reason, "max_hours": idea.max_hours}
         try:
-            pos = broker.open(client_order_id=coid, instrument=idea.instrument, direction=idea.direction,
-                              units=result.units, stop=stop, target=None if idea.target is None else float(idea.target),
-                              quote=q, now=now, meta=meta)
+            with _exec_lock(db):
+                db.refresh(idea)
+                if idea.status != "pending":  # a double tap, or another device approved it a moment ago
+                    raise IdeaError(409, f"This trade idea is already {idea.status}.")
+                pos = broker.open(client_order_id=coid, instrument=idea.instrument, direction=idea.direction,
+                                  units=result.units, stop=stop, target=None if idea.target is None else float(idea.target),
+                                  quote=q, now=now, meta=meta)
+        except ExecutionBusy as e:
+            raise IdeaError(409, str(e))
         except BrokerUncertain as e:
             _end(db, idea, "failed", f"Order not confirmed yet: {e}"[:500], now)
             raise IdeaError(502, f"The order was sent but not confirmed yet: {e}. The next check will find it if it went through.")
@@ -240,6 +251,8 @@ def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_rea
     finally:
         if hasattr(broker, "close_session"):
             broker.close_session()
+    from app.trading.cycle import save_memory
+    save_memory(db, pos, {**(idea.proposal or {}), "entry_ref": result.entry}, q, now, "approved")
     idea.status, idea.decided_at, idea.position_id = "approved", now, pos.id
     idea.note = "You approved it." + (" Signal sent: place it at your broker." if idea.broker == "signals" else "")
     db.add(Decision(strategy=idea.strategy, instrument=idea.instrument, bar_time=idea.bar_time, direction=idea.direction,

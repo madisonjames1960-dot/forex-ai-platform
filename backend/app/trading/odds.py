@@ -20,6 +20,8 @@ def tested_odds(run) -> dict | None:
         "win_rate": oos.get("win_rate"),
         "expectancy_r": oos.get("expectancy_r"),
         "profit_factor": oos.get("profit_factor"),
+        "avg_win_r": oos.get("avg_win_r"),
+        "avg_loss_r": oos.get("avg_loss_r"),
         "max_drawdown_pct": oos.get("max_drawdown_pct"),
         "from": summary.get("split_time"),
         "to": run.period_end.isoformat() if run.period_end else None,

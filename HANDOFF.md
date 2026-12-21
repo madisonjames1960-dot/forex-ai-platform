@@ -371,3 +371,26 @@ Ask (owner, passing on a user's complaint): add other API-token brokers, gold an
   person's tap only; the AI has no approve tool. At approval: not expired (10 min), same account, emergency stop off,
   price within 25% of the stop distance, broker check, then every risk check again. Real money needs confirm_real.
 - Migrations d5e6f7a8b9c0 (signals) and e6f7a8b9c0d1 (trade ideas) run automatically on deploy.
+
+## Phase D — trade plans, honest confidence, NO TRADE, execution lock, trade memory (Dec 21 2026)
+- `app/trading/plan.py` (pure): `build()` = one plan per trade (verdict, entry zone = entry to 25% of stop distance,
+  stop/target/pips, reward:risk, units/lots/risk, strategy, timeframe, market type, evidence for/against from
+  `intel/explain`, invalidation, news). `confidence()` uses ONLY the Lab's out-of-sample results: win chance with a 90%
+  Wilson range; average R with a cautious 90% lower estimate (spread from avg win / avg loss; `trading/odds.py` now
+  carries them). Levels: low (<20 trades or cautious R <= 0), medium (cautious R > 0), high (cautious R > 0.1 and 60+).
+- Verdict: TRADE (cautious R > 0, 20+ unseen trades) / PRACTICE ONLY (Lab passed but edge not proven yet; paper,
+  demo and signals still trade so a demo record can be built) / NO TRADE (no unseen results; or real money without a
+  proven edge). Real money: the cycle records outcome `no_edge` and sends nothing (also if the plan can't be built).
+  Only ever stricter; no risk check was loosened.
+- Plan saved in `decisions.proposal.plan` and on trade ideas; `find_now` returns `verdict` + `no_trade_text`
+  ("NO TRADE: insufficient statistical edge or unsuitable conditions." + reasons per strategy/pair).
+- `app/execution/lock.py`: Postgres advisory lock per user + broker + account on its OWN connection (the session
+  commits mid-order and may switch connections). Around every `broker.open` in the cycle and in idea approval;
+  waits 8 s, then `ExecutionBusy` (nothing sent). Approval re-reads the idea inside the lock (double tap = 409) and
+  real-money ideas use a stable client id `fxai-i{id}`.
+- Trade memory: `positions.memory` (JSON, migration f7a8b9c0d1e2) saved once at open by `trading/memory.py`
+  (how, market type, sessions, news, plan verdict/confidence, expected entry vs fill = slippage pips, spread, ATR,
+  planned stop/target). `exit_quality()` compares the planned stop/target with the actual exit. Both in `_pos()`.
+- UI: `components/TradePlan.tsx` (PlanView, MemoryView) on trade ideas, the decision journal and closed trades;
+  outcome labels `no_edge` / `proposed`; Find a trade shows the NO TRADE text.
+- Tests: 366 backend pass (7 new in `tests/test_plan.py`); tsc, eslint, next build clean.

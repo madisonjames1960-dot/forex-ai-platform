@@ -254,6 +254,12 @@ LAB_SUMMARY = {"split_time": "2025-06-01T00:00:00+00:00",
                                  "max_drawdown_pct": 9.5}}
 
 
+# Enough unseen trades that the cautious estimate stays above zero: a proven edge, so real money may trade.
+PROVEN_SUMMARY = {"split_time": "2025-06-01T00:00:00+00:00",
+                  "out_of_sample": {"trades": 140, "win_rate": 52.1, "expectancy_r": 0.21, "profit_factor": 1.4,
+                                    "avg_win_r": 1.4, "avg_loss_r": -1.0, "max_drawdown_pct": 9.5}}
+
+
 def test_signal_carries_tested_odds_from_unseen_data(client, auth, db, fake):
     start_paper(client, auth, db, summary=LAB_SUMMARY)
     run_cycle(db, NOW)

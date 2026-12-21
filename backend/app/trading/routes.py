@@ -24,6 +24,8 @@ from app.trading.odds import tested_odds
 router = APIRouter(tags=["trading"])
 RUNNER_STALE_SECONDS = 180
 
+from app.trading.memory import exit_quality  # noqa: E402
+
 
 def _pos(p: Position, quotes: dict | None = None) -> dict:
     d = {"id": p.id, "simulated": p.simulated, "broker": p.broker, "broker_trade_id": p.broker_trade_id, "strategy": p.strategy, "version": p.version, "instrument": p.instrument,
@@ -35,7 +37,8 @@ def _pos(p: Position, quotes: dict | None = None) -> dict:
          "pnl_usd": None if p.pnl_usd is None else float(p.pnl_usd), "r": None if p.r is None else float(p.r),
          "mfe_pips": float(p.mfe_pips), "mae_pips": float(p.mae_pips), "cost_usd": float(p.cost_usd),
          "initial_stop": None if p.initial_stop is None else float(p.initial_stop),
-         "partial_pnl_usd": float(p.partial_pnl_usd or 0), "manage_note": p.manage_note}
+         "partial_pnl_usd": float(p.partial_pnl_usd or 0), "manage_note": p.manage_note,
+         "memory": p.memory, "exit_quality": exit_quality(p)}
     if quotes is not None and p.status == "open":
         u = st.unrealised(p, quotes)
         d["unrealised_usd"] = None if u is None else round(u, 2)
@@ -227,7 +230,7 @@ def positions(status: Literal["open", "closed"] = "closed", limit: int = 50, db:
 
 
 @router.get("/api/trading/decisions")
-def decisions(limit: int = 50, outcome: Literal["approved", "rejected", "ai_rejected", "ai_wait"] | None = None, db: Session = Depends(get_db),
+def decisions(limit: int = 50, outcome: Literal["approved", "rejected", "ai_rejected", "ai_wait", "no_edge"] | None = None, db: Session = Depends(get_db),
               _: User = Depends(get_current_user)):
     q = select(Decision).order_by(Decision.id.desc()).limit(min(max(limit, 1), 500))
     if outcome:

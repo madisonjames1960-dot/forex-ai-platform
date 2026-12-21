@@ -205,7 +205,8 @@ export type PositionRow = { id: number; simulated: boolean; broker: string; brok
   units: number; entry_price: number; stop: number; target: number | null; risk_usd: number; reason: string; status: "open" | "closed";
   opened_at: string; closed_at: string | null; exit_price: number | null; exit_reason: string | null; pnl_usd: number | null;
   r: number | null; mfe_pips: number; mae_pips: number; cost_usd: number; unrealised_usd?: number | null;
-  initial_stop?: number | null; partial_pnl_usd?: number; manage_note?: string | null };
+  initial_stop?: number | null; partial_pnl_usd?: number; manage_note?: string | null; memory?: TradeMemory | null;
+  exit_quality?: { reason: string | null; exit: number; planned?: number; slippage_pips?: number; entry_slippage_pips?: number } | null };
 export type SignalRow = PositionRow & { side: "Buy" | "Sell"; pair: string; lots: number; valid_until: string;
   dont_enter_beyond: number; price_now: number | null; state: "fresh" | "moved" | "running" | "closed"; stop_moved: boolean;
   action: "took" | "skipped" | null };
@@ -213,7 +214,18 @@ export type TradeIdea = { id: number; status: "pending" | "approved" | "rejected
   instrument: string; side: "Buy" | "Sell"; direction: number; strategy: string; entry: number; stop: number; target: number | null;
   units: number; lots: number; risk_usd: number; reason: string; odds: string | null; broker: string; real_money: boolean;
   signals: boolean; price_now: number | null; created_at: string; expires_at: string; decided_at: string | null;
-  note: string | null; position_id: number | null };
+  note: string | null; position_id: number | null; plan?: TradePlan | null };
+// Phase D: one structured plan per trade, with confidence only from unseen-data (out-of-sample) Lab results.
+export type TradePlan = { verdict: "TRADE" | "PRACTICE ONLY" | "NO TRADE"; verdict_reason: string; pair: string; side: "Buy" | "Sell";
+  direction: number; timeframe: string; strategy: string; strategy_name: string; entry: number | null; entry_zone: [number, number];
+  stop: number; target: number | null; stop_pips: number; reward_to_risk: number | null; units: number; lots: number; risk_usd: number;
+  regime: string | null; regime_text: string | null; evidence_for: string[]; evidence_against: string[]; invalidation: string;
+  event_risk: string; label: string;
+  confidence: { level: "high" | "medium" | "low"; trades: number; win_chance: number; win_low: number; win_high: number;
+    expectancy_r: number | null; expectancy_low: number | null; expectancy_high: number | null; text: string; source: string } | null };
+export type TradeMemory = { how: string; regime: string | null; regime_text: string | null; sessions: string[]; event_risk: string | null;
+  plan_verdict: string | null; confidence: string | null; expected_entry: number | null; fill: number; slippage_pips: number | null;
+  spread_pips: number | null; planned_stop: number; planned_target: number | null; saved_at: string };
 export type TradeIdeaList = { asking: boolean; asking_until: string | null; items: TradeIdea[] };
 export type SignalList = { on: boolean; balance: number | null; valid_minutes: number; items: SignalRow[] };
 export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
@@ -225,7 +237,7 @@ export type TradingOverview = { account: PaperAccountInfo; price_error: string |
   broker: { name: string; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
 export type RiskCheck = { name: string; passed: boolean; detail: string };
 export type DecisionRow = { id: number; time: string; strategy: string; instrument: string; bar_time: string; direction: number;
-  outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
+  outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified" | "no_edge" | "proposed"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
   position_id: number | null; ai_decision: string | null; ai_record: AIRecord | null };
 export type Eligible = { strategy: string; strategy_name: string; instrument: string; run_id: number; verdict: Verdict; version: string;
   eligible: boolean; why_not: string | null; tested: TestedOdds | null };

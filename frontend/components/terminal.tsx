@@ -212,6 +212,7 @@ const OUTCOME: Record<string, { text: string; tone: "up" | "down" | "warn" }> = 
   approved: { text: "approved", tone: "up" }, rejected: { text: "risk rejected", tone: "down" },
   ai_rejected: { text: "AI rejected", tone: "down" }, ai_wait: { text: "AI wait", tone: "warn" },
   broker_rejected: { text: "broker rejected", tone: "down" }, unverified: { text: "not confirmed", tone: "warn" },
+  no_edge: { text: "no trade: edge not proven", tone: "down" }, proposed: { text: "waiting for you", tone: "warn" },
 };
 
 export function TerminalTabs({ positions, posError }: { positions: PositionRow[] | null; posError: ApiError | null }) {

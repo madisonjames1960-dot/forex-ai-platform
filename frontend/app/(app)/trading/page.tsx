@@ -5,9 +5,10 @@ import { Fragment, useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
+import { MemoryView, PlanView } from "@/components/TradePlan";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, BrokerAccounts, brokerInfo, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradingOverview } from "@/lib/api";
+import { api, ApiError, BrokerAccounts, brokerInfo, decimals, decisionOdds, DecisionRow, Eligible, oddsText, PositionRow, TradePlan, TradingOverview } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const usd = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${x < 0 ? "-" : ""}$${Math.abs(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
@@ -261,7 +262,7 @@ export default function TradingPage() {
           {decisions.data?.items.map((x) => (
             <li key={x.id} className="py-2 text-sm">
               <button className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => setOpenDecision(openDecision === x.id ? null : x.id)} aria-expanded={openDecision === x.id}>
-                <Badge tone={x.outcome === "approved" ? "up" : x.outcome === "ai_wait" || x.outcome === "unverified" ? "warn" : "down"}>{({ approved: "approved", rejected: "risk rejected", ai_rejected: "AI rejected", ai_wait: "AI wait", broker_rejected: "broker rejected", unverified: "not confirmed" } as Record<string, string>)[x.outcome]}</Badge>
+                <Badge tone={x.outcome === "approved" ? "up" : x.outcome === "ai_wait" || x.outcome === "unverified" || x.outcome === "proposed" ? "warn" : "down"}>{({ approved: "approved", rejected: "risk rejected", ai_rejected: "AI rejected", ai_wait: "AI wait", broker_rejected: "broker rejected", unverified: "not confirmed", no_edge: "no trade: edge not proven", proposed: "waiting for you" } as Record<string, string>)[x.outcome] ?? x.outcome}</Badge>
                 {x.ai_decision && <Badge tone="accent">AI: {x.ai_decision}</Badge>}
                 <span className={x.direction === 1 ? "text-up" : "text-down"}>{x.direction === 1 ? "Buy" : "Sell"}</span>
                 <span>{x.instrument.replace("_", "/")}</span><span className="text-xs text-muted">{x.strategy}</span>
@@ -269,6 +270,7 @@ export default function TradingPage() {
               </button>
               <p className="mt-1 text-xs text-muted">{x.reason}</p>
               {oddsText(decisionOdds(x)) && <p className="mt-0.5 text-xs text-accent-2">{oddsText(decisionOdds(x))}</p>}
+              {openDecision === x.id && (x.proposal as { plan?: TradePlan } | null)?.plan && <PlanView plan={(x.proposal as { plan: TradePlan }).plan} />}
               {openDecision === x.id && <DecisionExplain id={x.id} />}
               {openDecision === x.id && x.ai_record && (
                 <div className="mt-2 rounded-lg border border-accent/30 bg-accent/5 p-2.5 text-xs">
@@ -313,7 +315,7 @@ export default function TradingPage() {
                     <td className={`num px-2 text-right ${tone(p.pnl_usd)}`}>{usd(p.pnl_usd)}</td>
                     <td className="px-4 text-right sm:pr-0"><button onClick={() => setOpenReview(openReview === p.id ? null : p.id)} aria-expanded={openReview === p.id} className="text-xs text-accent-2 underline">{openReview === p.id ? "Hide" : "What happened?"}</button></td>
                   </tr>
-                  {openReview === p.id && <tr><td colSpan={8} className="px-4 py-2 sm:px-0"><TradeReview id={p.id} /></td></tr>}
+                  {openReview === p.id && <tr><td colSpan={8} className="px-4 py-2 sm:px-0"><MemoryView memory={p.memory} exitQ={p.exit_quality} /><TradeReview id={p.id} /></td></tr>}
                   </Fragment>
                 ))}
               </tbody>

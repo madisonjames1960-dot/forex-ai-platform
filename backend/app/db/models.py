@@ -297,6 +297,8 @@ class Position(Owned, Base):
     partial_pnl_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0, server_default="0")
     partial_taken: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     manage_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Phase D trade memory: market type, session, news, spread and expected vs actual entry, saved at open.
+    memory: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class TradeIdea(Owned, Base):

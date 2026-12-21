@@ -3,6 +3,7 @@ import { useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { Badge, Button, Card } from "@/components/ui";
 import { api, ApiError, TradeIdea, TradeIdeaList } from "@/lib/api";
+import { PlanView } from "@/components/TradePlan";
 import { usePolling } from "@/lib/usePolling";
 
 const usd = (x: number) => `$${x.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -57,7 +58,7 @@ export function IdeaBox({ idea, onDone }: { idea: TradeIdea; onDone: () => void 
         <span>Money at risk <b>{usd(idea.risk_usd)}</b></span>
       </div>
       {idea.reason && <p className="mt-1 text-xs text-muted">{idea.reason}</p>}
-      {idea.odds && <p className="mt-1 text-xs text-muted">{idea.odds}</p>}
+      {idea.plan ? <PlanView plan={idea.plan} compact={!pending} /> : idea.odds && <p className="mt-1 text-xs text-muted">{idea.odds}</p>}
       {pending ? (
         <>
           <div className="mt-2 flex items-center gap-2">
@@ -84,9 +85,10 @@ export function TradeIdeasCard() {
   const find = async () => {
     setBusy(true); setMsg(null);
     try {
-      const r = await api<{ ok: boolean; why?: string; ideas: TradeIdea[]; checked: { pair: string; strategy: string; result: string }[] }>("/api/trade-ideas/find", { method: "POST" }, 120000);
-      setMsg(!r.ok ? r.why ?? "Couldn't look right now." : r.ideas.length ? `Found ${r.ideas.length}. Approve or reject below.`
-        : `No trade right now. ${r.checked.slice(0, 3).map((c) => `${c.pair}: ${c.result}`).join(" ")} I'll keep looking and send an alert.`);
+      const r = await api<{ ok: boolean; why?: string; ideas: TradeIdea[]; checked: { pair: string; strategy: string; result: string }[];
+        verdict?: "TRADE" | "NO TRADE"; no_trade_text?: string | null }>("/api/trade-ideas/find", { method: "POST" }, 120000);
+      setMsg(r.ideas?.length ? `Found ${r.ideas.length}. Approve or reject below.`
+        : (r.no_trade_text ?? r.why ?? "NO TRADE right now.") + (r.ok ? "\nI'll keep looking and send an alert." : ""));
     } catch (e) {
       setMsg(e instanceof ApiError ? e.message : "Request failed");
     } finally { setBusy(false); q.refresh(); }
@@ -105,7 +107,7 @@ export function TradeIdeasCard() {
           : "Tap Find a trade now, or tell the Tutor \"I want to trade today\". The bot looks only at strategies that passed the Lab, with every safety check, and each trade waits for your Approve or Reject."}
       </p>
       {d.asking && <Button variant="ghost" className="mb-3 !px-3 !py-1.5 text-xs" disabled={busy} onClick={find}>Look again now</Button>}
-      {msg && <p className="mb-3 text-sm">{msg}</p>}
+      {msg && <p className="mb-3 whitespace-pre-line text-sm">{msg}</p>}
       <div className="space-y-2">
         {pending.map((i) => <IdeaBox key={i.id} idea={i} onDone={q.refresh} />)}
         {recent.map((i) => <IdeaBox key={i.id} idea={i} onDone={q.refresh} />)}

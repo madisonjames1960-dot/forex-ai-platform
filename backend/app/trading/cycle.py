@@ -24,6 +24,9 @@ from app.market_data.instruments import pip_size
 from app.market_data.sessions import session_status
 from app.risk.engine import MarketState, Proposal, Quote, evaluate
 from app.strategies import registry
+from app.execution.lock import ExecutionBusy, execution_lock
+from app.trading import memory as trade_memory
+from app.trading import plan as plan_mod
 from app.trading import state as st
 
 log = logging.getLogger("trading")
@@ -300,6 +303,36 @@ def _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
         log.exception("trade explanation failed")
 
 
+def _plan(dep, strat, sig, proposal: dict, result, ev: dict, real: bool) -> dict | None:
+    """The structured trade plan (entry zone, stop, target, size, evidence, honest confidence, verdict)."""
+    try:
+        return plan_mod.build(instrument=dep.instrument, direction=sig.direction, entry=result.entry, stop=sig.stop,
+                              target=sig.target, units=result.units, risk_usd=result.risk_usd, strategy=dep.strategy,
+                              strategy_name=getattr(strat, "name", dep.strategy), reason=sig.reason,
+                              tested=proposal.get("tested"), market=proposal.get("market"), explain=proposal.get("explain"),
+                              event_risk=ev, real_money=real)
+    except Exception:  # noqa: BLE001 - a missing plan blocks real money (checked by the caller), never practice
+        log.exception("trade plan failed")
+        return None
+
+
+def _exec_lock(db: Session):
+    """One order at a time for the current user's active trading account."""
+    from app.core.tenant import current_user_id
+    sysrow = st.system_state(db)
+    return execution_lock(db, current_user_id(db), sysrow.broker, sysrow.broker_account_id)
+
+
+def save_memory(db: Session, pos, proposal: dict | None, quote: dict | None, now: datetime, how: str) -> None:
+    """Trade memory, saved once at open. A memory problem never affects the trade."""
+    try:
+        pos.memory = trade_memory.at_open(pos, proposal, quote, now, how)
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        log.exception("trade memory failed")
+
+
 def risk_check(db: Session, broker, instrument: str, strategy: str, direction: int, stop: float, target, last_close: float,
                atr: float | None, quotes: dict, now: datetime, summary=None, broker_ok: bool = True, broker_note: str = "",
                asking: bool = False, tested: dict | None = None):
@@ -405,6 +438,13 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                            "result": "Found a setup, but a safety check said no: " + "; ".join(failed[:2])})
             continue
         _explain(db, dep, strat, sig, proposal, result, acct_state, ev, broker, now)
+        real = bool(getattr(broker, "live", False))
+        proposal["plan"] = _plan(dep, strat, sig, proposal, result, ev, real)
+        if real and (proposal["plan"] is None or plan_mod.blocks_real_money(proposal["plan"])):
+            why = (proposal["plan"] or {}).get("verdict_reason") or plan_mod.NO_TRADE_TEXT + " The trade plan could not be built."
+            _record(db, dep, bar_time, sig, "no_edge", why, proposal, result.checks)
+            report.append({"pair": pair, "strategy": dep.strategy, "result": why})
+            continue
         ai_dec, ai_rec = None, None
         if dep.ai_review in ("advisory", "veto"):
             ai_dec, ai_rec = _ai_review(db, dep, sig, proposal, result, quotes, now, ev)
@@ -436,8 +476,12 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
         meta = {"strategy": dep.strategy, "version": dep.version, "reason": sig.reason, "max_hours": sig.max_bars}
         try:
-            pos = broker.open(client_order_id=coid, instrument=dep.instrument, direction=sig.direction, units=result.units,
-                              stop=sig.stop, target=sig.target, quote=q, now=now, meta=meta)
+            with _exec_lock(db):
+                pos = broker.open(client_order_id=coid, instrument=dep.instrument, direction=sig.direction, units=result.units,
+                                  stop=sig.stop, target=sig.target, quote=q, now=now, meta=meta)
+        except ExecutionBusy as e:
+            _record(db, dep, bar_time, sig, "broker_rejected", f"Not sent: {e}{note}", proposal, result.checks, None, ai_dec, ai_rec)
+            continue
         except BrokerRejected as e:
             _record(db, dep, bar_time, sig, "broker_rejected", f"Risk engine approved; {e}{note}", proposal, result.checks,
                     None, ai_dec, ai_rec)
@@ -451,6 +495,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
             _record(db, dep, bar_time, sig, "broker_rejected", f"Risk engine approved; broker error: {e}{note}", proposal,
                     result.checks, None, ai_dec, ai_rec)
             continue
+        save_memory(db, pos, proposal, q, now, "cycle")
         fill_note = (" Signal sent: you place this trade yourself." if isinstance(broker, SignalBroker)
                      else " Filled (simulated).") if pos.simulated else f" Filled at {broker.title}{' (REAL MONEY)' if broker.live else ' demo'}: trade {pos.broker_trade_id} at {float(pos.entry_price)}."
         _record(db, dep, bar_time, sig, "approved", result.summary() + fill_note + note, proposal,
