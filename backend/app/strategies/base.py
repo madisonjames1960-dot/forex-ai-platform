@@ -19,6 +19,11 @@ class Signal:
     target: float | None
     reason: str
     max_bars: int | None = None  # time exit
+    # Limit order (SLP and other zone strategies). None = enter at the next candle's open, as before.
+    entry: float | None = None          # limit price: fills only if price trades THROUGH it
+    active_from: int | None = None      # first bar the order may fill (e.g. next session window)
+    expires: int | None = None          # last bar it may fill; cancelled after
+    invalid_close: float | None = None  # cancel if a candle closes beyond this (below for a buy, above for a sell)
 
 
 @dataclass
@@ -37,6 +42,10 @@ class Strategy:
 
     def signal(self, i: int, a: dict, p: dict) -> Signal | None:
         raise NotImplementedError
+
+    def keep_pending(self, i: int, a: dict, p: dict, sig: Signal) -> bool:
+        """Asked at the close of each bar while a limit order waits. False cancels it (e.g. bias changed)."""
+        return True
 
     def param_sets(self) -> list[dict]:
         sets = [dict(self.default_params)]

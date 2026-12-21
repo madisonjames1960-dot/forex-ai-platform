@@ -73,7 +73,7 @@ def test_learn_creates_a_draft_that_cannot_be_tested_yet(client, auth):
     assert part["video_metadata"] == {"start_offset": "120s", "end_offset": "870s"}
     assert fake.calls[0]["json"] and fake.calls[0]["opts"]["low_media"] and fake.calls[0]["opts"]["timeout"] <= 100
     keys = [s["key"] for s in client.get("/api/lab/strategies", headers=auth).json()["strategies"]]
-    assert "custom_1" not in keys and len(keys) == 7
+    assert "custom_1" not in keys and len(keys) == 8
     r = client.post("/api/lab/backtests", headers=auth, json={"strategies": ["custom_1"], "instruments": ["EUR_USD"]})
     assert r.status_code == 422
 

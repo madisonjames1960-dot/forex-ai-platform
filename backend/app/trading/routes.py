@@ -139,6 +139,11 @@ def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(g
     s = registry.get(db, body.strategy)
     if s is None or inst not in CATALOGUE:
         raise HTTPException(422, "Unknown strategy or pair.")
+    if s.timeframe != "H1":
+        # the live bot reads 1-hour candles and places market orders; 15-minute limit-order strategies (SLP)
+        # go live only once their live part is built and tested
+        raise HTTPException(409, f"{s.name} can be tested in the Lab and seen on the chart, but live trading for it "
+                                 "is not switched on yet.")
     from app.market_data.watch import chosen
     if inst not in chosen(db):
         raise HTTPException(422, f"{inst.replace('_', '/')} is switched off in your instrument list (Settings).")

@@ -314,7 +314,8 @@ export function brokerInfo(name: string | null | undefined): { title: string; li
   return { title: BROKER_TITLES[name.slice(0, i)] ?? name.slice(0, i), live: name.slice(i + 1) === "live" };
 }
 
-export interface StrategyMarker { time: number; direction: 1 | -1; price: number; stop: number; target: number | null; reason: string }
+export interface StrategyMarker { time: number; direction: 1 | -1; price: number; entry?: number | null; stop: number; target: number | null; reason: string }
+export interface PriceLevel { price: number; color: string; title: string }
 export interface StrategySignals {
   strategy: string; name: string; instrument: string; timeframe?: string; markers: StrategyMarker[];
   candles_checked?: number; note: string;

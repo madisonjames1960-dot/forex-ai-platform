@@ -115,7 +115,7 @@ def test_backtest_job_end_to_end(client, auth, db):
     assert res["status"] == "done", res["error"]
     runs = res["result"]["runs"]
     assert len(runs) == 2 and all(r["instrument"] == "EUR_USD" for r in runs)
-    assert "GBP/USD: only 0 candles" in res["result"]["notes"][0]
+    assert "on GBP/USD: only 0 1-hour candles" in res["result"]["notes"][0]
     assert "not a guarantee" in res["result"]["label"]
     detail = client.get(f"/api/lab/runs/{runs[0]['run_id']}", headers=auth).json()
     assert detail["verdict"] in ("rejected", "weak", "promising", "insufficient_trades")
@@ -127,5 +127,5 @@ def test_lab_input_validation(client, auth):
     assert client.post("/api/lab/backtests", headers=auth, json={"strategies": ["breakout"], "instruments": ["DOGE_USD"]}).status_code == 422
     assert client.post("/api/lab/backtests", headers=auth, json={"strategies": ["breakout"], "instruments": ["EUR_USD"], "risk_pct": 5}).status_code == 422
     assert client.post("/api/lab/data/sync", headers=auth, json={"instruments": ["EUR_USD"]}).status_code == 503  # no provider
-    assert len(client.get("/api/lab/strategies", headers=auth).json()["strategies"]) == 7
+    assert len(client.get("/api/lab/strategies", headers=auth).json()["strategies"]) == 8
     assert client.post("/api/lab/jobs/999/cancel", headers=auth).status_code == 409

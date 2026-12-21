@@ -6,7 +6,7 @@ import { useCallback, useState } from "react";
 import { alignmentLabel, BiasBadge, CandidateCard, ChecksList, StatusBadge } from "@/components/analysis";
 import TimeframeLadder from "@/components/TimeframeLadder";
 import { Badge, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, CandlesResponse, CustomMethod, decimals, PairAnalysis, StrategyInfo, StrategySignals } from "@/lib/api";
+import { api, CandlesResponse, CustomMethod, decimals, PairAnalysis, PriceLevel, StrategyInfo, StrategySignals } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 
 const CandleChart = dynamic(() => import("@/components/CandleChart"), { ssr: false });
@@ -33,9 +33,10 @@ export default function PairPage() {
   const [strat, setStrat] = useState("");
   const builtIn = usePolling(() => api<{ strategies: StrategyInfo[] }>("/api/lab/strategies"), 600000, "", "lab-strategies");
   const mine = usePolling(() => api<{ items: CustomMethod[] }>("/api/lab/custom"), 600000, "", "lab-custom");
-  const options: { key: string; name: string }[] = [
-    ...(mine.data?.items ?? []).filter((m) => m.plain).map((m) => ({ key: m.key, name: `${m.name}${m.status === "draft" ? " (draft)" : ""}` })),
-    ...(builtIn.data?.strategies ?? []).filter((s) => !s.key.startsWith("custom_")).map((s) => ({ key: s.key, name: s.name })),
+  const options: { key: string; name: string; tf: (typeof TFS)[number] }[] = [
+    ...(mine.data?.items ?? []).filter((m) => m.plain).map((m) => ({ key: m.key, name: `${m.name}${m.status === "draft" ? " (draft)" : ""}`, tf: "H1" as const })),
+    ...(builtIn.data?.strategies ?? []).filter((s) => !s.key.startsWith("custom_"))
+      .map((s) => ({ key: s.key, name: s.name, tf: (s.timeframe === "M15" ? "M15" : "H1") as (typeof TFS)[number] })),
   ];
   // refreshed every 5 minutes so a new arrow shows up soon after a 1-hour candle closes
   const loadSig = useCallback(() => (strat
@@ -45,8 +46,16 @@ export default function PairPage() {
   const sig = strat && signals.data && signals.data.strategy === strat && signals.data.instrument === pair ? signals.data : null;
   const sigErr = strat && !sig ? signals.error?.message ?? null : null;
   const sigBusy = !!strat && !sig && !sigErr;
-  const shownMarks = sig && tf === "H1" ? sig.markers : [];
+  const sigTf = (sig?.timeframe ?? "H1") as (typeof TFS)[number];
+  const sigTfName = sigTf === "M15" ? "15-minute" : "1-hour";
+  const shownMarks = sig && tf === sigTf ? sig.markers : [];
   const lastMark = sig?.markers.at(-1);
+  // the newest setup's order: entry, stop and target as lines on the chart
+  const levels: PriceLevel[] = sig && tf === sigTf && lastMark ? [
+    ...(lastMark.entry != null ? [{ price: lastMark.entry, color: "#a78bfa", title: lastMark.direction === 1 ? "Buy limit" : "Sell limit" }] : []),
+    { price: lastMark.stop, color: "#ef4444", title: "Stop" },
+    ...(lastMark.target != null ? [{ price: lastMark.target, color: "#22c55e", title: "Target" }] : []),
+  ] : [];
 
   return (
     <div className="space-y-5">
@@ -72,7 +81,7 @@ export default function PairPage() {
             <span className="text-warn">Support/resistance</span>{tfZones.length === 0 && <span>(D, H4, H1 only)</span>}</label>
           <label className="flex items-center gap-1.5">
             <span>Show a strategy</span>
-            <select value={strat} onChange={(e) => { setStrat(e.target.value); if (e.target.value) setTf("H1"); }}
+            <select value={strat} onChange={(e) => { setStrat(e.target.value); const o = options.find((x) => x.key === e.target.value); if (o) setTf(o.tf); }}
               className="max-w-[14rem] rounded-lg border border-line bg-bg px-2 py-1 text-xs text-ink outline-none focus:border-accent">
               <option value="">None</option>
               {options.map((o) => <option key={o.key} value={o.key}>{o.name}</option>)}
@@ -85,10 +94,10 @@ export default function PairPage() {
             {sigErr && <span className="text-down">{sigErr}</span>}
             {sig && !sigBusy && (
               <span>
-                <span className="text-up">▲ Buy</span> / <span className="text-down">▼ Sell</span> where &quot;{sig.name}&quot; played out on 1-hour candles:{" "}
+                <span className="text-up">▲ Buy</span> / <span className="text-down">▼ Sell</span> where &quot;{sig.name}&quot; played out on {sigTfName} candles:{" "}
                 {sig.markers.length} time{sig.markers.length === 1 ? "" : "s"} in the last {sig.candles_checked ?? 0} candles.
-                {lastMark && <> Latest: {lastMark.direction === 1 ? "Buy" : "Sell"} on {new Date(lastMark.time * 1000).toLocaleString()} (stop {lastMark.stop.toFixed(dp)}{lastMark.target != null ? `, target ${lastMark.target.toFixed(dp)}` : ""}).</>}
-                {tf !== "H1" && <span className="text-warn"> Switch to H1 to see the arrows.</span>}
+                {lastMark && <> Latest: {lastMark.direction === 1 ? "Buy" : "Sell"}{lastMark.entry != null ? ` limit at ${lastMark.entry.toFixed(dp)}` : ""} on {new Date(lastMark.time * 1000).toLocaleString()} (stop {lastMark.stop.toFixed(dp)}{lastMark.target != null ? `, target ${lastMark.target.toFixed(dp)}` : ""}).</>}
+                {tf !== sigTf && <span className="text-warn"> Switch to {sigTf} to see the arrows.</span>}
                 {" "}{sig.note}
               </span>
             )}
@@ -96,7 +105,7 @@ export default function PairPage() {
         )}
         {error && <ErrorNote error={error} />}
         {shown?.warning && <p className="mb-3 rounded-lg border border-warn/30 bg-warn/10 p-2.5 text-sm text-warn">{shown.warning}</p>}
-        {shown && shown.candles.length > 0 && <CandleChart bars={shown.candles} instrument={pair} showEma={showEma} zones={showZones ? tfZones : []} markers={shownMarks} />}
+        {shown && shown.candles.length > 0 && <CandleChart bars={shown.candles} instrument={pair} showEma={showEma} zones={showZones ? tfZones : []} markers={shownMarks} levels={levels} />}
         {shown && shown.candles.length === 0 && <p className="text-sm text-muted">No candles available.</p>}
         {(loading || (!shown && !error)) && <Skeleton className="h-[360px]" />}
       </Card>

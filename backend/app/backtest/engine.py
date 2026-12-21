@@ -10,6 +10,11 @@ Rules (all chosen to be honest, not flattering):
 - Position size = fixed % of current equity at risk, capped by maximum leverage.
 - Profit is converted to a USD account (exact for the 7 majors).
 - One position at a time per strategy and pair.
+- Limit orders (signals with `entry`): fill only when price trades THROUGH the limit (the ask below a buy
+  limit, the bid above a sell limit), at the limit price. They wait from `active_from` to `expires`, and are
+  cancelled if the zone is touched before they are active, the target is reached first, a candle closes beyond
+  `invalid_close`, or the strategy says the setup is gone. On the bar a limit fills, only the stop is checked
+  (never the target), so a fill-and-reverse candle always counts as the worse case.
 """
 from dataclasses import asdict, dataclass
 
@@ -131,6 +136,8 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
     skipped = 0
     pos = None  # dict for the open position
     pending = None  # signal waiting for next bar's open
+    limit = None  # limit order waiting to fill
+    fill_bar = -1
 
     def close_pos(i: int, price: float, reason: str):
         nonlocal equity, pos
@@ -150,8 +157,47 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
                             nights, round(swap, 2)))
         pos = None
 
+    def open_pos(i: int, sig, entry: float, half: float) -> bool:
+        nonlocal pos, skipped
+        d = sig.direction
+        risk_per_unit_quote = (entry - sig.stop) * d
+        if risk_per_unit_quote <= 0 or (sig.target is not None and (sig.target - entry) * d <= 0):
+            skipped += 1
+            return False
+        risk_usd = equity * account.risk_pct / 100
+        per_unit_usd = _usd(instrument, risk_per_unit_quote, sig.stop)
+        units = int(risk_usd / per_unit_usd)
+        notional_usd = units * entry if instrument.endswith("_USD") else units
+        max_units = int(equity * account.max_leverage / (entry if instrument.endswith("_USD") else 1))
+        if notional_usd > equity * account.max_leverage:
+            units = max_units
+        if units < 1:
+            skipped += 1
+            return False
+        cost_quote = (half + slip) * units * 2
+        pos = {"dir": d, "entry": entry, "stop": sig.stop, "target": sig.target, "units": units, "i": i,
+               "risk": units * per_unit_usd, "cost": _usd(instrument, cost_quote, entry),
+               "max_bars": sig.max_bars, "reason": sig.reason}
+        return True
+
     for i in range(start, end):
         half = spread[i] / 2
+        # 0) a waiting limit order: fill when the ask (buy) / bid (sell) trades through the limit price
+        if limit is not None and pos is None:
+            d, px = limit.direction, limit.entry
+            ask_low, bid_high = l[i] + half, h[i] - half
+            touched = ask_low < px if d == 1 else bid_high > px
+            active = limit.active_from is None or i >= limit.active_from
+            if touched and not active:
+                limit = None  # the zone was used before the order could fill: no longer an untouched POI
+                skipped += 1
+            elif touched:
+                sig, limit = limit, None
+                # a candle that opens beyond the limit fills at that better open, never better than the stop
+                fill = min(px, o[i] + half) if d == 1 else max(px, o[i] - half)
+                if open_pos(i, sig, fill, half):
+                    fill_bar = i
+
         # 1) open a pending order at this bar's open
         if pending is not None and pos is None:
             sig = pending
@@ -189,6 +235,8 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
             else:
                 gap_stop, hit_stop = eo >= stop, eh >= stop
                 gap_tgt, hit_tgt = target is not None and eo <= target, target is not None and el <= target
+            if i == fill_bar:  # filled inside this candle: we can't know the order, so only the stop counts
+                gap_stop = gap_tgt = hit_tgt = False
             if gap_stop:
                 close_pos(i, eo - d * slip, "stop (gap)")
             elif gap_tgt:  # a gap past the target is filled AT the target: we never count luck beyond it
@@ -200,11 +248,23 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
             elif pos["max_bars"] and i - pos["i"] + 1 >= pos["max_bars"]:
                 close_pos(i, ec - d * slip, "time")
 
+        # 3a) cancel rules for a waiting limit order, checked at this bar's close
+        if limit is not None:
+            d = limit.direction
+            reached_tp = limit.target is not None and ((h[i] - half >= limit.target) if d == 1 else (l[i] + half <= limit.target))
+            bad_close = limit.invalid_close is not None and ((c[i] < limit.invalid_close) if d == 1 else (c[i] > limit.invalid_close))
+            expired = limit.expires is not None and i >= limit.expires
+            if reached_tp or bad_close or expired or not strategy.keep_pending(i, arrays, params, limit):
+                limit = None
+
         # 3) look for a new signal at this bar's close
-        if pos is None and pending is None and i < end - 1:
+        if pos is None and pending is None and limit is None and i < end - 1:
             sig = strategy.signal(i, arrays, params)
             if sig is not None:
-                pending = sig
+                if sig.entry is not None:
+                    limit = sig
+                else:
+                    pending = sig
 
         # mark-to-market equity at the close
         open_pl = 0.0

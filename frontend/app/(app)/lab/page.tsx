@@ -43,6 +43,7 @@ export default function LabPage() {
   const [PAIRS, setPAIRS] = useState<string[]>(MAJORS); // your instruments (Settings -> Instruments)
   const [syncPairs, setSyncPairs] = useState<string[]>(MAJORS);
   const [syncYears, setSyncYears] = useState(5);
+  const [syncTf, setSyncTf] = useState<"H1" | "M15">("H1");
   const [btPairs, setBtPairs] = useState<string[]>(MAJORS);
   useEffect(() => {
     api<{ instruments: { instrument: string }[] }>("/api/market/instruments")
@@ -77,7 +78,7 @@ export default function LabPage() {
     try { await api(`/api/lab/jobs/${id}/cancel`, { method: "POST" }); } catch { /* shown by job status */ }
     jobs.refresh();
   };
-  const covBy = Object.fromEntries((coverage.data?.coverage ?? []).map((c) => [c.instrument, c]));
+  const covBy = Object.fromEntries((coverage.data?.coverage ?? []).filter((c) => c.timeframe === syncTf).map((c) => [c.instrument, c]));
   const res = result.data?.result;
 
   return (
@@ -99,7 +100,12 @@ export default function LabPage() {
       )}
 
       <div className="grid gap-5 lg:grid-cols-2">
-        <Card title="1. Historical data (1-hour candles)">
+        <Card title="1. Historical data">
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+            <span className="text-muted">Candles:</span>
+            <Toggle on={syncTf === "H1"} label="1-hour" onClick={() => { setSyncTf("H1"); setSyncYears(5); }} />
+            <Toggle on={syncTf === "M15"} label="15-minute (for SLP)" onClick={() => { setSyncTf("M15"); setSyncYears(Math.min(syncYears, 3)); }} />
+          </div>
           {coverage.error && <ErrorNote error={coverage.error} />}
           {!coverage.data && !coverage.error && <Skeleton className="h-40" />}
           {coverage.data && (
@@ -122,11 +128,13 @@ export default function LabPage() {
           )}
           <div className="mt-4 space-y-3">
             <div className="flex flex-wrap gap-2">{PAIRS.map((p) => <Toggle key={p} on={syncPairs.includes(p)} label={p.replace("_", "/")} onClick={() => setSyncPairs(flip(syncPairs, p))} />)}</div>
-            <div className="flex flex-wrap items-center gap-2 text-sm"><span className="text-muted">Years:</span>{YEARS.map((y) => <Toggle key={y} on={syncYears === y} label={String(y)} onClick={() => setSyncYears(y)} />)}</div>
-            <Button disabled={busy || syncPairs.length === 0} onClick={() => post("/api/lab/data/sync", { instruments: syncPairs, years: syncYears }, "History download started. It continues if you leave this page.")}>
+            <div className="flex flex-wrap items-center gap-2 text-sm"><span className="text-muted">Years:</span>{YEARS.filter((y) => syncTf === "H1" || y <= 3).map((y) => <Toggle key={y} on={syncYears === y} label={String(y)} onClick={() => setSyncYears(y)} />)}</div>
+            <Button disabled={busy || syncPairs.length === 0} onClick={() => post("/api/lab/data/sync", { instruments: syncPairs, years: syncYears, timeframe: syncTf }, "History download started. It continues if you leave this page.")}>
               Download history
             </Button>
-            <p className="text-xs text-muted">Only new candles are downloaded if a pair already has history. 5 years of 7 pairs is about 220,000 candles.</p>
+            <p className="text-xs text-muted">{syncTf === "H1"
+              ? "Only new candles are downloaded if a pair already has history. 5 years of 7 pairs is about 220,000 candles."
+              : "SLP is tested on 15-minute candles, so download these before testing it. There are 4 times more of them: 3 years of one pair is about 75,000 candles, so pick only the pairs you will trade (for example gold and 2 majors)."}</p>
           </div>
         </Card>
 

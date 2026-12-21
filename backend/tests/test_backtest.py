@@ -147,7 +147,7 @@ def test_strategies_have_no_lookahead(key):
             assert s.signal(i, part, p) == full_sigs[i], f"{key}: bar {i} changed when future data was added"
 
 
-@pytest.mark.parametrize("key", list(STRATEGIES))
+@pytest.mark.parametrize("key", [k for k, s in STRATEGIES.items() if s.timeframe == "H1"])  # SLP (15-min): test_slp.py
 def test_strategies_trade_and_stops_are_sane(key):
     s = STRATEGIES[key]
     df = market(3000)

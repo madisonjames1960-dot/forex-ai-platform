@@ -40,18 +40,24 @@ def backtest(ctx):
         todo = [k for k in strategies if f"{inst}:{k}" not in state["done"]]
         if not todo:
             continue
-        df = history.load_frame(db, inst, p["timeframe"], start, end)
-        if len(df) < MIN_BARS:
-            state["notes"].append(f"{inst.replace('_', '/')}: only {len(df)} candles stored; download history first (need {MIN_BARS}).")
-            state["done"] += [f"{inst}:{k}" for k in todo]
-            ctx.checkpoint(state, min_seconds=0)
-            continue
+        frames: dict = {}  # each strategy is tested on its own timeframe (SLP: 15-minute, the rest: 1-hour)
         for key in todo:
             if did_one and ctx.time_left() < STEP_SECONDS:
                 ctx.checkpoint(state, min_seconds=STEP_SECONDS)  # pauses the job; next slice resumes here
             s = registry.get(db, key)
             if s is None:  # a learned method that was discarded or edited after the test was queued
                 state["notes"].append(f"{key}: no longer approved; skipped.")
+                state["done"].append(f"{inst}:{key}")
+                ctx.checkpoint(state, min_seconds=0)
+                continue
+            tf = s.timeframe
+            if tf not in frames:
+                frames[tf] = history.load_frame(db, inst, tf, start, end)
+            df = frames[tf]
+            if len(df) < MIN_BARS:
+                tf_name = {"H1": "1-hour", "M15": "15-minute"}.get(tf, tf)
+                state["notes"].append(f"{s.name} on {inst.replace('_', '/')}: only {len(df)} {tf_name} candles stored; "
+                                      f"download {tf_name} history first (need {MIN_BARS}).")
                 state["done"].append(f"{inst}:{key}")
                 ctx.checkpoint(state, min_seconds=0)
                 continue
@@ -62,7 +68,7 @@ def backtest(ctx):
                 ctx.progress((d + f) / total, f"{label}: {msg}")
 
             out = validate(df, s, inst, costs, acct, prog)
-            run = BacktestRun(job_id=ctx.job_id, strategy=key, version=s.version, instrument=inst, timeframe=p["timeframe"],
+            run = BacktestRun(job_id=ctx.job_id, strategy=key, version=s.version, instrument=inst, timeframe=tf,
                               period_start=df.index[0].to_pydatetime(), period_end=df.index[-1].to_pydatetime(),
                               params=out["chosen_params"], costs=p, verdict=out["verdict"], summary=out)
             db.add(run)

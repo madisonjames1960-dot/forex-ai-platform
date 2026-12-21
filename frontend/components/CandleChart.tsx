@@ -4,7 +4,7 @@ import {
   LineSeries, LineStyle, Time, UTCTimestamp,
 } from "lightweight-charts";
 import { useEffect, useRef } from "react";
-import { CandleBar, decimals, StrategyMarker, Zone } from "@/lib/api";
+import { CandleBar, decimals, PriceLevel, StrategyMarker, Zone } from "@/lib/api";
 
 // EMA for display only (same formula as the backend: seeded with the first n-bar average).
 function emaPoints(bars: CandleBar[], n: number) {
@@ -19,8 +19,8 @@ function emaPoints(bars: CandleBar[], n: number) {
   return out;
 }
 
-export default function CandleChart({ bars, instrument, showEma = true, zones = [], markers = [], heightClass = "h-[360px] sm:h-[460px]" }: {
-  bars: CandleBar[]; instrument: string; showEma?: boolean; zones?: Zone[]; markers?: StrategyMarker[]; heightClass?: string;
+export default function CandleChart({ bars, instrument, showEma = true, zones = [], markers = [], levels = [], heightClass = "h-[360px] sm:h-[460px]" }: {
+  bars: CandleBar[]; instrument: string; showEma?: boolean; zones?: Zone[]; markers?: StrategyMarker[]; levels?: PriceLevel[]; heightClass?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<IChartApi | null>(null);
@@ -71,8 +71,10 @@ export default function CandleChart({ bars, instrument, showEma = true, zones = 
     lines.current = zones.map((z) => s.createPriceLine({
       price: z.mid, color: "rgba(245,158,11,0.55)", lineWidth: 1, lineStyle: LineStyle.Dashed,
       axisLabelVisible: false, title: `S/R ×${z.touches}`,
-    }));
-  }, [zones, bars]);
+    })).concat(levels.map((v) => s.createPriceLine({
+      price: v.price, color: v.color, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: true, title: v.title,
+    })));
+  }, [zones, levels, bars]);
 
   // Strategy markers: an arrow on each candle where the strategy's rules were met when it closed.
   // Only markers inside the shown candles are drawn (other timeframes would put them on the wrong bar).
@@ -84,7 +86,7 @@ export default function CandleChart({ bars, instrument, showEma = true, zones = 
       position: m.direction === 1 ? "belowBar" as const : "aboveBar" as const,
       shape: m.direction === 1 ? "arrowUp" as const : "arrowDown" as const,
       color: m.direction === 1 ? "#22c55e" : "#ef4444",
-      text: m.direction === 1 ? "Buy" : "Sell",
+      text: m.entry != null ? (m.direction === 1 ? "Buy limit" : "Sell limit") : m.direction === 1 ? "Buy" : "Sell",
     })));
   }, [markers, bars]);
 

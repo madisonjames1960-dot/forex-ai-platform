@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -15,7 +15,7 @@ from app.market_data.instruments import CATALOGUE, MAJORS
 from app.strategies import registry
 
 router = APIRouter(prefix="/api/lab", tags=["lab"])
-LAB_TIMEFRAMES = ("H1",)  # strategies are written for H1; more timeframes come with more strategies
+LAB_TIMEFRAMES = ("H1", "M15")  # each strategy is tested on its own timeframe (SLP uses 15-minute candles)
 
 
 def _pairs(v: list[str]) -> list[str]:
@@ -30,6 +30,13 @@ class SyncIn(BaseModel):
     instruments: list[str]
     timeframe: str = "H1"
     years: float = Field(5, ge=0.5, le=10)
+
+    @model_validator(mode="after")
+    def _size(self):
+        # 15-minute candles are 4x as many; cap them so the free database is not filled up
+        if self.timeframe == "M15" and self.years > 3:
+            raise ValueError("15-minute history: 3 years at most.")
+        return self
 
     _p = field_validator("instruments")(lambda cls, v: _pairs(v))
 

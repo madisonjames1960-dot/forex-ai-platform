@@ -438,3 +438,21 @@ Ask (owner, passing on a user's complaint): add other API-token brokers, gold an
   A marker is not a result; trading still needs the Lab's "promising" verdict.
 - Assistant tools `get_my_strategies`, `get_strategy_on_chart` (read-only).
 - Tests: `test_custom.py` (19), `test_ai.py` video-settings test. Full suite 392 passed.
+
+## SLP strategy — stage 1 (Dec 22 2026; owner approved "Code SLP properly" + "Real limit order at broker")
+Owner's PDF "SLP strategy rulebook for trading bots" could not fit the plain rule form (indicator rules on H1),
+so SLP is coded as a built-in strategy: `app/strategies/slp.py` (key `slp`, timeframe M15, PDF defaults).
+- 4-hour candles built from 15-minute ones, aligned to 17:00 New York, used only once closed (tested).
+- Pools: last H4 swing low/high, equal lows/highs (0.1 x H4 ATR), previous day (17:00 NY), Asian range
+  (20:00-00:00 NY). Sweep = close back within K=3; else breakout and the pool is deleted.
+- Shift: close above the last confirmed 15m swing high before the sweep low within M=20, with displacement
+  (body >= 1.0 x ATR or an FVG). POI: last bearish candle (else first FVG), untouched after leaving, in discount.
+- Order: limit at zone top; stop below sweep low - (0.1 ATR + spread); target = first liquidity >= 2R that is
+  still above the shift high (fixed a bug: levels already run were picked). Fills only 02-05 / 07-10 NY.
+- Sells = the same code on flipped prices. No-lookahead test compares cut data vs full data.
+- Engine (`backtest/engine.py`): limit orders (`Signal.entry/active_from/expires/invalid_close`,
+  `Strategy.keep_pending`). Fill only through the price; fill candle counts the stop only. Old strategies unchanged.
+- Lab: each strategy is tested on its own timeframe; 15-minute history download (max 3 years, protects the free DB).
+- Chart: picking SLP switches to M15 and draws the newest setup's limit, stop and target.
+- **Live trading for SLP is blocked** (deploy returns 409) until stage 2: live limit orders at each broker.
+- Not in the Lab: news blackout, daily/weekly loss limits (live risk engine). Tests: `test_slp.py` (10). Suite 403.

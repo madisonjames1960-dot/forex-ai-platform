@@ -208,3 +208,7 @@ STRATEGIES: dict[str, Strategy] = {s.key: s for s in [
                    {"buffer_atr": 0.1, "rr": 1.5},
                    {"buffer_atr": [0.0, 0.1, 0.25], "rr": [1.0, 1.5, 2.0]}),
 ]}
+
+from app.strategies.slp import SLP_STRATEGY  # noqa: E402  (15-minute strategy; its own file)
+
+STRATEGIES[SLP_STRATEGY.key] = SLP_STRATEGY

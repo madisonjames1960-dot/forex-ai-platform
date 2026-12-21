@@ -450,7 +450,7 @@ def chart_signals(strategy: str, instrument: str, count: int = 500, db: Session 
             raise HTTPException(409, "This method has no complete rules yet, so it can't be drawn on the chart.")
     count = min(max(count, 50), 1500)
     try:
-        res = market.get_candles(db, instrument, "H1", count + strat.warmup)
+        res = market.get_candles(db, instrument, strat.timeframe, min(count + strat.warmup, 5000))
     except ProviderError as e:
         raise HTTPException(503, f"No prices right now: {e}")
     df = bars_to_frame(res["candles"])
@@ -466,10 +466,16 @@ def chart_signals(strategy: str, instrument: str, count: int = 500, db: Session 
         if sig is None:
             continue
         t = df.index[i].to_pydatetime()
-        out.append({"time": int(t.timestamp()), "direction": sig.direction, "price": float(df["close"].iloc[i]),
+        out.append({"time": int(t.timestamp()), "direction": sig.direction,
+                    "price": round(float(sig.entry if sig.entry is not None else df["close"].iloc[i]), 6),
+                    "entry": None if sig.entry is None else round(float(sig.entry), 6),
                     "stop": round(float(sig.stop), 6), "target": None if sig.target is None else round(float(sig.target), 6),
                     "reason": (sig.reason or "")[:200]})
-    return {"strategy": strat.key, "name": strat.name, "instrument": instrument, "timeframe": "H1",
-            "markers": out[-MAX_MARKERS:], "candles_checked": len(df) - strat.warmup,
-            "note": "Markers show where the rules were met when each 1-hour candle closed. A marker is not a result: "
-                    "test the strategy in the Lab to see how these trades would have ended."}
+    tf_name = {"H1": "1-hour", "M15": "15-minute"}.get(strat.timeframe, strat.timeframe)
+    note = (f"Markers show where the rules were met when each {tf_name} candle closed. A marker is not a result: "
+            "test the strategy in the Lab to see how these trades would have ended.")
+    if any(m["entry"] is not None for m in out):
+        note += " For limit-order setups the marker is where the order would be placed; it fills only if price " \
+                "comes back to the entry price in a trading window."
+    return {"strategy": strat.key, "name": strat.name, "instrument": instrument, "timeframe": strat.timeframe,
+            "markers": out[-MAX_MARKERS:], "candles_checked": len(df) - strat.warmup, "note": note}
