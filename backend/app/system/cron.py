@@ -42,14 +42,19 @@ CYCLE_BUDGET = 170  # seconds for users' trading cycles; the rest of the tick wo
 
 
 def users_to_run(db: Session) -> list[int]:
-    """Users with something for the cycle to do: paper/live mode on, or positions still open.
+    """Users with something for the cycle to do: trading on, "Ask me first" on (the bot must keep looking for
+    trades to ask about, even with trading off), limit orders waiting, or positions still open.
     Least recently run first, so when there are many users each tick continues where the last one stopped."""
-    from app.db.models import Position, SystemState
+    from app.db.models import PendingOrder, Position, SystemState
+    now = datetime.now(timezone.utc)
     active = select(SystemState.user_id).join(User, User.id == SystemState.user_id).where(
-        User.is_active.is_(True), SystemState.mode != "analysis_only")
+        User.is_active.is_(True),
+        (SystemState.mode != "analysis_only") | (SystemState.ask_until.is_not(None) & (SystemState.ask_until > now)))
     open_pos = select(Position.user_id).where(Position.status == "open")
+    pending = select(PendingOrder.user_id).where(PendingOrder.status.in_(("waiting", "placed")))
     ids = set(db.scalars(active.execution_options(all_users=True)).all())
     ids |= set(db.scalars(open_pos.execution_options(all_users=True)).all())
+    ids |= set(db.scalars(pending.execution_options(all_users=True)).all())
     if not ids:
         return []
     last = dict(db.execute(select(SystemState.user_id, SystemState.runner_heartbeat_at)

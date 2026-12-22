@@ -496,3 +496,12 @@ SLP can now be switched on (by choice until the Lab passes it). Live flow, `app/
 - By-choice strategies still never use real money.
 - Tests: `test_limit_orders.py` (14, incl. the real SLP code live on paper), `test_limit_brokers.py` (5 brokers vs
   fakes). Suite 426. **No broker's limit orders have been tried against the real broker yet.**
+
+## Fix: "Ask me first" never ran in the background (Dec 22 2026)
+Seen on the owner's live account: trading off + "Ask me first" on, two strategies switched on, decision journal
+empty, "Runner not seen for 501 min". Cause: `cron.users_to_run` only ran users with trading on (or open trades),
+so with trading off the bot never looked for trades to ask about. Now also runs users with `ask_until` in the
+future and users with waiting limit orders. Test: `test_multi_user.py::test_cron_runs_ask_me_first_users...`.
+Also seen: the owner's Exness demo 10001078393 reports a $0.00 balance (Settings showed $10,000 = paper account),
+which sizes every Exness trade to zero. That's the account's balance at Exness, not a parsing bug (matches the API
+schema); the owner needs to fund the demo in his Exness area.

@@ -181,8 +181,9 @@ def _trade_status(chosen: bool, priced: bool, broker_ok: bool | None, broker_lab
     if passed:
         return {"status": "ready", "reason": f"{passed} strateg{'y' if passed == 1 else 'ies'} passed the Lab here. "
                                              "Switch the bot on for it on the Trading page."}
-    return {"status": "needs_lab", "reason": "No strategy has passed a Lab test on this pair yet, so the bot won't "
-                                            "trade it. Download its history and test it on the Lab page."}
+    return {"status": "needs_lab", "reason": "No strategy has passed a Lab test on this pair yet. You can still switch "
+                                            "one on by your choice on the Trading page (paper and demo only), or "
+                                            "test it on the Lab page."}
 
 
 @router.get("/catalogue")

@@ -173,3 +173,17 @@ def test_unverified_user_is_kept_out(client, auth):
     h = {"Authorization": f"Bearer {create_access_token(uid, 0)}"}
     r = client.get("/api/trading/positions", headers=h)
     assert r.status_code == 403 and "confirm your email" in r.json()["detail"]
+
+
+def test_cron_runs_ask_me_first_users_even_with_trading_off(client, two, monkeypatch, fake):
+    """'Ask me first' with trading off: the bot must still look for trades in the background to ask about
+    (before this fix only users with trading on were run, so nothing ever appeared to approve)."""
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "cron_secret", "s3cret-value")
+    (oid, oh), (bid, bh) = two["owner"], two["bob"]
+    assert client.post("/api/trading/deployments", headers=oh,
+                       json={"strategy": "always", "instrument": "EUR_USD", "your_choice": True}).status_code == 201
+    r = client.post("/api/trade-ideas/find", headers=oh)  # owner: "Ask me first" on, trading off
+    assert r.status_code == 200 and r.json().get("asking_until"), r.json()
+    body = client.post("/api/cron/tick", headers={"Authorization": "Bearer s3cret-value"}).json()
+    assert set(body["cycles"]) == {str(oid)}  # bob: trading off, not asking -> nothing to do
