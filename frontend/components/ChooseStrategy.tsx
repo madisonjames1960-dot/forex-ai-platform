@@ -62,6 +62,7 @@ export function ChooseStrategy({ onDone }: { onDone: () => void }) {
           </select></label>
       </div>
       {chosen && <p className="mt-2 text-xs text-muted">{chosen.description}</p>}
+      {chosen?.timeframe === "M15" && <p className="mt-1 text-xs text-accent-2">Uses limit orders: each setup becomes an order that waits for price to come back to the zone, only in the London (02:00–05:00) and New York (07:00–10:00) opens, New York time.</p>}
       {chosen && pair && (
         <p className={`mt-1 text-xs ${verdict === "promising" ? "text-up" : "text-warn"}`}>
           {verdict ? `On ${pair.replace("_", "/")}: ${VERDICT[verdict] ?? verdict}.` : `Not tested on ${pair.replace("_", "/")} in the Lab yet.`}
@@ -74,7 +75,7 @@ export function ChooseStrategy({ onDone }: { onDone: () => void }) {
       <Button className="mt-3" disabled={busy || !strategy || !pair || !sure} onClick={go}>{busy ? "Switching on..." : "Switch on"}</Button>
       {msg && <p className={`mt-2 text-sm ${msg.ok ? "text-up" : "text-down"}`}>{msg.text}</p>}
       {(list.data?.strategies ?? []).some((s) => !s.live_ok) && (
-        <p className="mt-2 text-xs text-muted">SLP is not in this list yet: its live limit orders come in the next stage. You can test it in the Lab and see it on the chart.</p>
+        <p className="mt-2 text-xs text-muted">Some strategies can&apos;t trade live yet: you can still test them in the Lab and see them on the chart.</p>
       )}
     </div>
   );

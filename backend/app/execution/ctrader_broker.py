@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Position
+from app.execution.broker import limit_meta
 from app.execution.oanda_broker import (ID_RE, AccountSummary, BrokerError, BrokerRejected, BrokerUncertain,
                                         RealBroker)
 from app.market_data.instruments import ALL as CATALOGUE_ALL, MAJORS
@@ -47,9 +48,11 @@ UNREALIZED, UNREALIZED_RES = 2187, 2188
 COMMON_ERROR = 50
 HEARTBEAT = 51
 
-FILLED, REJECTED, CANCELLED, EXPIRED = 3, 7, 5, 6
+ACCEPTED, FILLED, REJECTED, CANCELLED, EXPIRED = 2, 3, 7, 5, 6
 BUY, SELL = 1, 2
-MARKET = 1
+MARKET, LIMIT = 1, 2
+GOOD_TILL_DATE = 1
+CANCEL_ORDER = 2108
 
 
 class CTraderError(BrokerError):
@@ -129,8 +132,8 @@ class Session_:
             if m.get("payloadType") in expect:
                 return m.get("payload") or {}
 
-    def execute(self, pt: int, payload: dict, timeout: float = 20.0) -> dict:
-        """Send an order request; wait for its FILLED execution event. Raises BrokerRejected on a clear no."""
+    def execute(self, pt: int, payload: dict, timeout: float = 20.0, done: tuple = (FILLED,)) -> dict:
+        """Send an order request; wait for its FILLED (or `done`) execution event. Raises BrokerRejected on a clear no."""
         mid = self._send(pt, payload)
         deadline = time.monotonic() + timeout
         while True:
@@ -146,7 +149,7 @@ class Session_:
             if m.get("payloadType") == EXECUTION_EVENT:
                 p = m.get("payload") or {}
                 et = p.get("executionType")
-                if et == FILLED:
+                if et in done:
                     return p
                 if et in (REJECTED, CANCELLED, EXPIRED):
                     why = (p.get("order") or {}).get("orderStatus") or p.get("errorCode") or et
@@ -428,6 +431,75 @@ class CTraderBroker(RealBroker):
         if p:
             return self._record_open(p, client_order_id, meta, instrument, risk_usd, quote, stop, target)
         raise BrokerUncertain(f"{why} No position found yet. Reconciliation will check again.")
+
+    # ---------- limit orders ----------
+    def _orders(self) -> list[dict]:
+        return self._req(RECONCILE, {}, RECONCILE_RES).get("order") or []
+
+    def _find_order(self, po) -> dict | None:
+        for o in self._orders():
+            if (o.get("tradeData") or {}).get("label") == po.client_order_id or \
+                    (po.broker_order_id and str(o.get("orderId")) == str(po.broker_order_id)):
+                return o
+        return None
+
+    def place_limit(self, po) -> None:
+        self._check_live()
+        coid = po.client_order_id
+        if not ID_RE.match(coid) or len(coid) > 50:
+            raise BrokerRejected("Invalid client order id.")
+        vol = self.volume_for(po.instrument, int(float(po.units)))
+        if vol <= 0:
+            raise BrokerRejected(f"{int(float(po.units))} units is below this broker's smallest trade size.")
+        self._guard(po.instrument, vol // 100, float(po.risk_usd))
+        digits = int(self.spec(po.instrument).get("digits") or (3 if po.instrument.endswith("JPY") else 5))
+        order = {"ctidTraderAccountId": self.account_id, "symbolId": self.symbols()[po.instrument], "orderType": LIMIT,
+                 "tradeSide": BUY if int(po.direction) == 1 else SELL, "volume": vol,
+                 "limitPrice": round(float(po.entry), digits), "stopLoss": round(float(po.stop), digits),
+                 "timeInForce": GOOD_TILL_DATE, "expirationTimestamp": int(po.expires_at.timestamp() * 1000),
+                 "label": coid, "comment": f"{po.strategy} v{po.version}"[:100]}
+        if po.target is not None:
+            order["takeProfit"] = round(float(po.target), digits)
+        try:
+            ev = self.session().execute(NEW_ORDER, order, done=(ACCEPTED,))
+        except BrokerUncertain:
+            self.close_session()
+            o = self._find_order(po)
+            if o:
+                po.broker_order_id = str(o.get("orderId"))
+                self.db.commit()
+                return
+            raise
+        po.broker_order_id = str((ev.get("order") or {}).get("orderId") or "") or None
+        self.db.commit()
+
+    def limit_state(self, po, now, bars=None, quote=None) -> str:
+        local = self.db.scalar(select(Position).where(Position.client_order_id == po.client_order_id))
+        if local is not None:
+            po.position_id = local.id
+            return "filled"
+        p = self._find_by_label(po.client_order_id)
+        if p:
+            from app.risk.engine import usd
+            units = int((p.get("tradeData") or {}).get("volume") or 0) // 100
+            risk = units * usd(po.instrument, abs(float(p["price"]) - float(po.stop)), float(po.stop))
+            pos = self._record_open(p, po.client_order_id, limit_meta(po), po.instrument, risk, None, float(po.stop),
+                                    None if po.target is None else float(po.target))
+            po.position_id = pos.id
+            self.db.commit()
+            return "filled"
+        return "pending" if self._find_order(po) else "gone"
+
+    def cancel_limit(self, po) -> None:
+        oid = po.broker_order_id or (self._find_order(po) or {}).get("orderId")
+        if not oid:
+            return
+        try:
+            self.session().execute(CANCEL_ORDER, {"ctidTraderAccountId": self.account_id, "orderId": int(oid)},
+                                   done=(CANCELLED,))
+        except BrokerRejected:
+            if self._find_order(po):  # still there: a real failure
+                raise BrokerError("cTrader could not cancel the limit order.")
 
     def close(self, pos: Position, price: float | None, reason: str, now: datetime) -> Position:
         if pos.status != "open":

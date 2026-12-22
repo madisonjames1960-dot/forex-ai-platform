@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Position
+from app.execution.broker import limit_meta
 from app.execution.oanda_broker import AccountSummary, BrokerError, BrokerRejected, BrokerUncertain, RealBroker
 from app.market_data.adapters.oanda import parse_time
 from app.market_data.base import Bar, Quote
@@ -390,6 +391,94 @@ class CapitalBroker(RealBroker):
         if row:
             return self._record_open(row, client_order_id, meta, instrument, risk_usd, quote, stop, target)
         raise BrokerUncertain(f"{why} No position found yet. Reconciliation will check again.")
+
+    # ---------- limit orders (Capital.com "working orders") ----------
+    def _working(self) -> list[dict]:
+        return self._get("/workingorders").get("workingOrders", [])
+
+    def _find_working(self, po) -> dict | None:
+        epic, side = epic_for(po.instrument), "BUY" if int(po.direction) == 1 else "SELL"
+        for w in self._working():
+            d = w.get("workingOrderData") or {}
+            if po.broker_order_id and str(d.get("dealId")) == str(po.broker_order_id):
+                return d
+            if not po.broker_order_id and d.get("epic") == epic and d.get("direction") == side and \
+                    abs((_num(d.get("orderLevel")) or 0) - float(po.entry)) < 1e-9 * max(1.0, float(po.entry)) + 1e-12:
+                return d
+        return None
+
+    def place_limit(self, po) -> None:
+        self._check_live()
+        size = self.size_for(po.instrument, int(float(po.units)))
+        if size <= 0:
+            raise BrokerRejected(f"{int(float(po.units))} units is below Capital.com's smallest size for this market.")
+        self._guard(po.instrument, int(float(po.units)), float(po.risk_usd))
+        digits = self._digits(po.instrument)
+        body = {"epic": epic_for(po.instrument), "direction": "BUY" if int(po.direction) == 1 else "SELL", "size": size,
+                "level": round(float(po.entry), digits), "type": "LIMIT", "guaranteedStop": False,
+                "goodTillDate": po.expires_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S"),
+                "stopLevel": round(float(po.stop), digits)}
+        if po.target is not None:
+            body["profitLevel"] = round(float(po.target), digits)
+        try:
+            r = self._req("POST", "/workingorders", json=body)
+        except BrokerUncertain:
+            w = self._find_working(po)
+            if w:
+                po.broker_order_id = str(w.get("dealId"))
+                self.db.commit()
+                return
+            raise
+        if r.status_code >= 500:
+            raise BrokerUncertain(f"Capital.com server error {r.status_code} on the limit order.")
+        if r.status_code >= 400:
+            raise BrokerRejected(f"Capital.com rejected the limit order: {_err(r)}")
+        ref = str((r.json() or {}).get("dealReference") or "")
+        try:
+            conf = self._get(f"/confirms/{ref}") if ref else {}
+        except BrokerError:
+            conf = {}
+        if str(conf.get("dealStatus") or "") == "REJECTED":
+            raise BrokerRejected(f"Capital.com rejected the limit order: {conf.get('reason') or 'no reason given'}")
+        deal = next((str(a.get("dealId")) for a in conf.get("affectedDeals") or [] if a.get("dealId")), None) or conf.get("dealId")
+        if not deal:
+            w = self._find_working(po)
+            deal = w.get("dealId") if w else None
+        if not deal:
+            raise BrokerUncertain("Capital.com took the limit order but it isn't visible yet.")
+        po.broker_order_id = str(deal)
+        self.db.commit()
+
+    def limit_state(self, po, now, bars=None, quote=None) -> str:
+        local = self.db.scalar(select(Position).where(Position.client_order_id == po.client_order_id))
+        if local is not None:
+            po.position_id = local.id
+            return "filled"
+        if self._find_working(po):
+            return "pending"
+        row = self._unrecorded(po.instrument, int(po.direction), po.placed_at)
+        if row:  # the working order is gone and a new position on this market and side appeared: it filled
+            from app.risk.engine import usd
+            p = row.get("position") or {}
+            units = float(p.get("size") or 0) * self._lot(po.instrument)
+            risk = units * usd(po.instrument, abs(float(p["level"]) - float(po.stop)), float(po.stop))
+            pos = self._record_open(row, po.client_order_id, limit_meta(po), po.instrument, risk, None, float(po.stop),
+                                    None if po.target is None else float(po.target))
+            po.position_id = pos.id
+            self.db.commit()
+            return "filled"
+        return "gone"
+
+    def cancel_limit(self, po) -> None:
+        if not po.broker_order_id:
+            w = self._find_working(po)
+            if not w:
+                return
+            po.broker_order_id = str(w.get("dealId"))
+        r = self._req("DELETE", f"/workingorders/{po.broker_order_id}")
+        if r.status_code < 400 or r.status_code == 404:
+            return
+        raise BrokerError(f"Capital.com could not cancel the limit order: {_err(r)}")
 
     def close(self, pos: Position, price: float | None, reason: str, now: datetime) -> Position:
         if pos.status != "open":

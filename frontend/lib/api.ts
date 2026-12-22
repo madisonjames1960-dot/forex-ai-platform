@@ -239,7 +239,7 @@ export type TradingOverview = { account: PaperAccountInfo; price_error: string |
   broker: { name: string; real_broker: boolean; last_ok: string | null; error: string | null; reconcile_issues: string[] } };
 export type RiskCheck = { name: string; passed: boolean; detail: string };
 export type DecisionRow = { id: number; time: string; strategy: string; instrument: string; bar_time: string; direction: number;
-  outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified" | "no_edge" | "proposed"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
+  outcome: "approved" | "rejected" | "ai_rejected" | "ai_wait" | "broker_rejected" | "unverified" | "no_edge" | "proposed" | "limit_order" | "limit_cancelled"; reason: string; proposal: Record<string, unknown>; checks: RiskCheck[];
   position_id: number | null; ai_decision: string | null; ai_record: AIRecord | null };
 export type Eligible = { strategy: string; strategy_name: string; instrument: string; run_id: number; verdict: Verdict; version: string;
   eligible: boolean; why_not: string | null; tested: TestedOdds | null };

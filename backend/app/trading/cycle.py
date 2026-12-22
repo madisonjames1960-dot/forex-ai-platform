@@ -80,6 +80,8 @@ def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str,
         summary = broker.summary()
         if summary.currency != "USD":
             raise BrokerError(f"Account currency is {summary.currency}; this platform needs a USD account.")
+        from app.trading import limits
+        fill_notes = limits.sync_fills(db, broker, now)  # filled limit orders first, so reconciliation knows them
         rec = reconcile(db, broker)
     except BrokerError as e:
         sysrow.broker_error = str(e)
@@ -89,7 +91,7 @@ def broker_check(db: Session, broker, now: datetime) -> tuple[object, bool, str,
         return None, False, f"{broker.title} problem: {e}", [f"Broker: {e}"]
     sysrow.broker_ok_at, sysrow.broker_error = now, None
     db.commit()
-    notes = [f"Reconciliation: {i}" for i in rec["issues"]]
+    notes = fill_notes + [f"Reconciliation: {i}" for i in rec["issues"]]
     if rec["adopted"]:
         notes.append(f"Reconciliation adopted {rec['adopted']} trade(s) confirmed at {broker.title}.")
     if rec["closed"]:
@@ -333,9 +335,32 @@ def save_memory(db: Session, pos, proposal: dict | None, quote: dict | None, now
         log.exception("trade memory failed")
 
 
+def with_pending(db: Session, acct_state, exclude_order: int | None = None):
+    """Limit orders waiting to fill count like open trades in every risk check (one per pair, exposure, total and
+    correlated risk, loss room), because they can turn into trades at any moment."""
+    from dataclasses import replace as _replace
+    from app.db.models import PendingOrder
+    from app.risk.engine import notional_usd
+    rows = db.scalars(select(PendingOrder).where(PendingOrder.status.in_(("waiting", "placed")))).all()
+    extra = []
+    for po in rows:
+        if po.id == exclude_order:
+            continue
+        try:
+            n = notional_usd(po.instrument, float(po.units), float(po.entry))
+        except Exception:  # no USD rate right now: still counts for one-per-pair, exposure and risk
+            n = 0.0
+        extra.append((po.instrument, int(po.direction), n, float(po.risk_usd)))
+    if not extra:
+        return acct_state
+    return _replace(acct_state, open_positions=tuple(acct_state.open_positions) + tuple(extra),
+                    open_risk_usd=acct_state.open_risk_usd + sum(x[3] for x in extra))
+
+
 def risk_check(db: Session, broker, instrument: str, strategy: str, direction: int, stop: float, target, last_close: float,
                atr: float | None, quotes: dict, now: datetime, summary=None, broker_ok: bool = True, broker_note: str = "",
-               asking: bool = False, tested: dict | None = None):
+               asking: bool = False, tested: dict | None = None, limit_entry: float | None = None,
+               exclude_order: int | None = None):
     """Every risk check for one proposed trade. Returns (result, event_risk, account_state, quote_dict).
     asking: "Ask me first" is on, so the trade only goes out when the user taps Approve; the trading and new-trades
     switches count as on for it. The emergency stop, loss limits, broker health and real-money rules all still apply."""
@@ -346,11 +371,12 @@ def risk_check(db: Session, broker, instrument: str, strategy: str, direction: i
     q = quotes.get(instrument)
     quote = Quote(q["bid"], q["ask"], q["stale"], q["tradeable"], q.get("quote_usd")) if q else None
     acct_state, _ = st.account_state(db, quotes, now, summary)
+    acct_state = with_pending(db, acct_state, exclude_order)
     ev = calendar.event_risk(db, instrument.split("_"), now)
     mkt = MarketState(sess["market_open"], frozenset(x["name"] for x in sess["sessions"] if x["active"]),
                       ev["known"], tuple(f"{e['currency']} {e['title']}" for e in ev["blocking"]),
                       st.hours_to_weekend(now))
-    prop = Proposal(instrument, direction, stop, target, strategy, last_close, atr)
+    prop = Proposal(instrument, direction, stop, target, strategy, last_close, atr, limit_entry)
     ctl = st.controls(st.system_state(db), broker_ok, broker_note)
     if asking:
         ctl = _replace(ctl, mode="paper", new_trades_enabled=True)
@@ -382,7 +408,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
             report.append({"pair": pair, "strategy": dep.strategy, "result": "Its strategy changed, so it needs a new Lab test."})
             continue
         try:
-            res = market.get_candles(db, dep.instrument, "H1", 300)
+            res = market.get_candles(db, dep.instrument, strat.timeframe, min(max(300, strat.warmup + 100), 5000))
         except ProviderError as e:
             notes.append(f"{dep.instrument}: {e}")
             report.append({"pair": pair, "strategy": dep.strategy, "result": f"No prices right now: {e}"})
@@ -421,16 +447,26 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                                                              Decision.bar_time == bar_time, Decision.outcome == "approved").limit(1)):
             report.append({"pair": pair, "strategy": dep.strategy, "result": "Already traded this hour."})
             continue
+        if getattr(strat, "stop_adds_spread", False) and "spread" not in df.columns:
+            # live candles carry no spread: add today's spread to the stop buffer, as the rulebook says
+            # ("below the sweep low - (0.1 x ATR + spread)"); the Lab used each candle's real spread
+            qq = quotes.get(dep.instrument)
+            if qq and qq.get("ask") and qq.get("bid"):
+                from dataclasses import replace as _rep
+                sig = _rep(sig, stop=sig.stop - sig.direction * (qq["ask"] - qq["bid"]))
         from app.analysis.indicators import atr as _atr
         a = _atr(df, 14).iloc[-1]
         atr_v = float(a) if a == a and a > 0 else None
         last_close = float(df["close"].iloc[-1])
         tested = _tested(db, dep)
         result, ev, acct_state, q = risk_check(db, broker, dep.instrument, dep.strategy, sig.direction, sig.stop, sig.target,
-                                               last_close, atr_v, quotes, now, summary, broker_ok, broker_note, asking, tested)
+                                               last_close, atr_v, quotes, now, summary, broker_ok, broker_note, asking, tested,
+                                               limit_entry=sig.entry)
         proposal = {"stop": sig.stop, "target": sig.target, "reason": sig.reason, "max_bars": sig.max_bars,
                     "entry_ref": result.entry, "units": result.units, "risk_usd": result.risk_usd,
                     "tested": tested, "atr": atr_v, "last_close": last_close}
+        if sig.entry is not None:
+            proposal["limit"] = {"entry": sig.entry, "invalid_close": sig.invalid_close}
         if not result.approved:
             _record(db, dep, bar_time, sig, "rejected", result.summary(), proposal, result.checks)
             failed = [c["detail"] for c in result.checks if not c["passed"]]
@@ -467,6 +503,14 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                         result.checks, None, ai_dec, ai_rec)
                 report.append({"pair": pair, "strategy": dep.strategy, "result": f"Found a setup, but the AI review said no ({label})."})
                 continue
+        if sig.entry is not None and not asking:  # limit order (SLP): waits for its window, then goes to the broker
+            from app.trading import limits
+            po = limits.create(db, broker, dep, strat, sig, result, proposal, bar_time, now)
+            report.append({"pair": pair, "strategy": dep.strategy,
+                           "result": ("Setup found: " + limits.describe(po) + (" Placed at the broker." if po.status == "placed"
+                                      else " Waits for its trading window." if po.status == "waiting" else f" {po.end_reason}"))
+                           if po else "Already has a limit order for this candle."})
+            continue
         if asking:  # "Ask me first": nothing is sent; the user taps Approve or Reject
             note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
             idea = ideas_mod.create(db, dep, sig, result, proposal, bar_time, now)
@@ -532,10 +576,13 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
     quotes, err = _quotes(db)
     notes = [f"Prices unavailable: {err}"] if err else []
     calendar.refresh(db, now)
+    from app.trading import limits
     paper = PaperBroker(db, get_settings().paper_slippage_pips)
+    notes += limits.manage(db, paper, quotes, now)  # limit orders: fills and cancel rules
     notes += manage_positions(db, paper, quotes, now)  # leftover simulated positions are always managed
     notes += manage_trades(db, paper, quotes, now, "paper")
     signals = SignalBroker(db)
+    notes += limits.manage(db, signals, quotes, now)
     notes += manage_positions(db, signals, quotes, now)  # signals are followed to their stop or target
     notes += manage_trades(db, signals, quotes, now, "signals")
     try:
@@ -546,6 +593,8 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
     else:
         summary, ok, bnote, bnotes = broker_check(db, broker, now)
         notes += bnotes
+        if isinstance(broker, RealBroker) and summary is not None:
+            notes += limits.manage(db, broker, quotes, now, summary, ok, bnote)
         notes += manage_broker_positions(db, broker, now)
         if isinstance(broker, RealBroker):
             notes += manage_trades(db, broker, quotes, now, broker.name)

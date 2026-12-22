@@ -140,11 +140,9 @@ def deploy(body: DeployIn, db: Session = Depends(get_db), user: User = Depends(g
     s = registry.get(db, body.strategy)
     if s is None or inst not in CATALOGUE:
         raise HTTPException(422, "Unknown strategy or pair.")
-    if s.timeframe != "H1":
-        # the live bot reads 1-hour candles and places market orders; 15-minute limit-order strategies (SLP)
-        # go live only once their live part is built and tested
-        raise HTTPException(409, f"{s.name} can be tested in the Lab and seen on the chart, but live trading for it "
-                                 "is not switched on yet.")
+    if s.timeframe not in ("H1", "M15"):
+        raise HTTPException(409, f"{s.name} can be tested in the Lab and seen on the chart, but live trading for its "
+                                 "timeframe is not available.")
     from app.market_data.watch import chosen
     if inst not in chosen(db):
         raise HTTPException(422, f"{inst.replace('_', '/')} is switched off in your instrument list (Settings).")
@@ -187,7 +185,7 @@ def choosable(db: Session = Depends(get_db), _: User = Depends(get_current_user)
     latest = _latest_runs(db)
     out = []
     for s in registry.all_for_lab(db):
-        live_ok = s.timeframe == "H1"
+        live_ok = s.timeframe in ("H1", "M15")
         out.append({"strategy": s.key, "name": s.name, "timeframe": s.timeframe, "description": s.description,
                     "live_ok": live_ok, "why_not_live": None if live_ok else "Live trading for this strategy is not switched on yet.",
                     "verdicts": {inst: r.verdict for (k, inst), r in latest.items() if k == s.key and r.version == s.version}})
@@ -825,7 +823,54 @@ def approve_idea(idea_id: int, body: IdeaApproveIn, db: Session = Depends(get_db
         pos = ideas.approve(db, idea, datetime.now(timezone.utc), user.email, body.confirm_real)
     except ideas.IdeaError as e:
         raise HTTPException(e.status, str(e))
+    from app.trading import limits
+    if not isinstance(pos, Position):  # a limit order (SLP): it waits at the broker for its price
+        return {"idea": ideas.as_dict(idea), "position": None, "limit_order": limits.as_dict(pos)}
     return {"idea": ideas.as_dict(idea), "position": _pos(pos)}
+
+
+@router.get("/api/limit-orders")
+def list_limit_orders(limit: int = 30, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    from app.db.models import PendingOrder
+    from app.trading import limits
+    rows = db.scalars(select(PendingOrder).order_by(PendingOrder.id.desc()).limit(min(max(limit, 1), 100))).all()
+    return {"items": [limits.as_dict(r) for r in rows]}
+
+
+@router.post("/api/limit-orders/{oid}/cancel")
+def cancel_limit_order(oid: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.db.models import PendingOrder
+    from app.execution.broker import PaperBroker, SignalBroker
+    from app.trading import limits
+    po = db.get(PendingOrder, oid)
+    if po is None:
+        raise HTTPException(404, "Order not found.")
+    if po.status not in limits.OPEN:
+        raise HTTPException(409, f"This order is already {po.status}.")
+    now = datetime.now(timezone.utc)
+    from app.execution.oanda_broker import BrokerError
+    if po.broker == "paper":
+        b = PaperBroker(db)
+    elif po.broker == "signals":
+        b = SignalBroker(db)
+    else:
+        from app.brokers.service import current_broker
+        try:
+            b = current_broker(db)
+        except BrokerError as e:
+            raise HTTPException(502, f"Your trading account can't be reached: {e}")
+        if b.name != po.broker:
+            raise HTTPException(409, "This order is on a broker account that isn't selected now. Select it, or cancel it at the broker.")
+    try:
+        status = limits.end(db, b, po, "You cancelled it.", now)
+    finally:
+        if hasattr(b, "close_session"):
+            b.close_session()
+    audit(db, user.email, "trading.limit_cancelled", order_id=po.id)
+    if status != "cancelled":
+        raise HTTPException(502 if status in limits.OPEN else 409,
+                            po.end_reason or f"The order is {status}." if status != "filled" else "It filled just before the cancel.")
+    return limits.as_dict(po)
 
 
 @router.post("/api/trade-ideas/{idea_id}/reject")

@@ -471,3 +471,28 @@ choose from the existing strategies. And gold/silver couldn't trade with Exness 
   `get_candles`/`get_candles_page` from `/v1/market-data/.../candles`), in `broker_feed` and `price_account`.
   History downloads and charts for gold use it. **Not tested with the real Exness key** (fake server only).
 - Tests: `test_your_choice.py` (3), Exness price test. Suite 407.
+
+## SLP stage 2 — live limit orders (Dec 22 2026; owner: "Fix stage 2 so I can switch slp on")
+SLP can now be switched on (by choice until the Lab passes it). Live flow, `app/trading/limits.py`:
+- `PendingOrder` table (migration `d1e2f3a4b5c6`): waiting -> placed -> filled | cancelled.
+- Cycle reads each strategy's own timeframe (SLP: M15, 1300 candles). An SLP signal -> risk engine sized from the
+  LIMIT price (`Proposal.limit_entry`; refuses if price is already past it) -> `limits.create`. Window by the clock
+  (`SLP.order_window`: London 02-05 / New York 07-10 New York time, weekdays). Live stop adds today's spread
+  (`stop_adds_spread`, rulebook's "0.1 x ATR + spread").
+- Each cycle `limits.manage`: fills, then cancel rules on finished candles (window over, target first, close beyond
+  zone, 4-hour bias changed, zone touched before the window), stop conditions (emergency stop, trading off, new trades
+  paused, strategy off), and at window open every risk check again before sending.
+- Waiting/placed orders count as open trades in every risk check (`cycle.with_pending`): one per pair, exposure,
+  total/correlated risk, loss room.
+- `limits.sync_fills` runs BEFORE reconciliation so a filled limit order is never "a trade opened elsewhere".
+- Emergency stop cancels all limit orders first (`limits.cancel_everywhere` in `safety.liquidate_all`).
+- Brokers (`place_limit` / `limit_state` / `cancel_limit`), stop+target sent WITH the order:
+  OANDA LIMIT GTD + stopLossOnFill/takeProfitOnFill, found by client id; Capital.com working orders (LIMIT,
+  goodTillDate); Exness POST /orders type limit (no expiry field: the bot cancels at window end); MetaApi
+  ORDER_TYPE_*_LIMIT with expiration; cTrader LIMIT GOOD_TILL_DATE; paper fills when price trades THROUGH the limit;
+  signals sends "place this limit order" / "cancel it" alerts.
+- "Ask me first": an approved SLP idea becomes a limit order (`ideas._approve_limit`).
+- API: `GET /api/limit-orders`, `POST /api/limit-orders/{id}/cancel`. Trading page: "Limit orders" card.
+- By-choice strategies still never use real money.
+- Tests: `test_limit_orders.py` (14, incl. the real SLP code live on paper), `test_limit_brokers.py` (5 brokers vs
+  fakes). Suite 426. **No broker's limit orders have been tried against the real broker yet.**

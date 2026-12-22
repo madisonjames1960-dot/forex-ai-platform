@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Position
-from app.execution.broker import Broker
+from app.execution.broker import Broker, limit_meta
 from app.market_data.adapters.oanda import HOSTS, parse_time
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
@@ -239,6 +239,74 @@ class OandaBroker(RealBroker):
             pos.cost_usd = round(abs(float(hs)), 2)
             self.db.commit()
         return pos
+
+    # ---------- limit orders ----------
+    def place_limit(self, po) -> None:
+        self._check_live()
+        coid = po.client_order_id
+        if not ID_RE.match(coid):
+            raise BrokerRejected("Invalid client order id.")
+        units, stop = int(float(po.units)), float(po.stop)
+        self._guard(po.instrument, units, float(po.risk_usd))
+        order = {"type": "LIMIT", "instrument": po.instrument, "units": str(units * int(po.direction)),
+                 "price": price_str(po.instrument, float(po.entry)), "timeInForce": "GTD",
+                 "gtdTime": po.expires_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000000Z"),
+                 "positionFill": "OPEN_ONLY", "triggerCondition": "DEFAULT",
+                 "stopLossOnFill": {"price": price_str(po.instrument, stop), "timeInForce": "GTC"},
+                 "clientExtensions": {"id": f"o-{coid}", "tag": "fxai"},
+                 "tradeClientExtensions": {"id": coid, "tag": "fxai", "comment": f"{po.strategy} v{po.version}"[:120]}}
+        if po.target is not None:
+            order["takeProfitOnFill"] = {"price": price_str(po.instrument, float(po.target)), "timeInForce": "GTC"}
+        try:
+            r = self._req("POST", "/orders", json={"order": order})
+        except BrokerUncertain:
+            if self._order(coid):  # it did arrive
+                po.broker_order_id = f"@o-{coid}"
+                self.db.commit()
+                return
+            raise
+        if r.status_code in (400, 404):
+            raise BrokerRejected(f"OANDA rejected the limit order: {self._err(r)}")
+        if r.status_code >= 400:
+            raise BrokerUncertain(f"OANDA error {r.status_code} on the limit order.")
+        body = r.json()
+        if body.get("orderCancelTransaction") and not body.get("orderFillTransaction"):
+            raise BrokerRejected(f"OANDA cancelled the limit order: {body['orderCancelTransaction'].get('reason', 'unknown reason')}")
+        tx = body.get("orderCreateTransaction") or {}
+        po.broker_order_id = str(tx.get("id") or f"@o-{coid}")
+        self.db.commit()
+
+    def _order(self, coid: str) -> dict | None:
+        r = self._req("GET", f"/orders/@o-{coid}")
+        if r.status_code == 404:
+            return None
+        if r.status_code >= 400:
+            raise BrokerError(f"OANDA error: {self._err(r)}")
+        return r.json().get("order")
+
+    def limit_state(self, po, now, bars=None, quote=None) -> str:
+        local = self.db.scalar(select(Position).where(Position.client_order_id == po.client_order_id))
+        if local is not None:  # already recorded (e.g. adopted by reconciliation)
+            po.position_id = local.id
+            return "filled"
+        t = self.trade(f"@{po.client_order_id}")
+        if t:
+            from app.risk.engine import usd
+            units = abs(int(float(t.get("initialUnits") or t.get("currentUnits"))))
+            risk = units * usd(po.instrument, abs(float(t["price"]) - float(po.stop)), float(po.stop))
+            pos = self._position_from_trade(t, po.client_order_id, limit_meta(po), float(po.stop),
+                                            None if po.target is None else float(po.target), risk, None)
+            po.position_id = pos.id
+            self.db.commit()
+            return "filled"
+        o = self._order(po.client_order_id)
+        return "pending" if o and o.get("state") == "PENDING" else "gone"
+
+    def cancel_limit(self, po) -> None:
+        r = self._req("PUT", f"/orders/@o-{po.client_order_id}/cancel")
+        if r.status_code in (200, 201, 404):
+            return
+        raise BrokerError(f"OANDA could not cancel the limit order: {self._err(r)}")
 
     def _lookup_after_doubt(self, client_order_id: str) -> dict | None:
         try:

@@ -38,7 +38,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Position
+from app.db.models import PendingOrder, Position
+from app.execution.broker import limit_meta
 from app.execution.oanda_broker import AccountSummary, BrokerError, BrokerRejected, BrokerUncertain, RealBroker
 from app.market_data.base import Bar, Quote
 from app.market_data.instruments import CATALOGUE, TIMEFRAMES
@@ -435,6 +436,91 @@ class ExnessBroker(RealBroker):
         if found:
             return self._record_open(found, client_order_id, meta, instrument, risk_usd, quote, stop, target)
         raise BrokerUncertain(f"{why} No position found yet. Reconciliation will check again.")
+
+    # ---------- limit orders ----------
+    def _find_limit(self, po, snap: dict | None = None) -> dict | None:
+        snap = snap or self.snapshot()
+        sym, side = self.symbol(po.instrument), "buy" if int(po.direction) == 1 else "sell"
+        mine = {str(x) for x in self.db.scalars(select(PendingOrder.broker_order_id).where(
+            PendingOrder.broker == self.name, PendingOrder.id != po.id, PendingOrder.broker_order_id.is_not(None)))}
+        for o in snap.get("orders") or []:
+            if o.get("order_type") != "limit" or o.get("state") not in ("placed", "pending_new"):
+                continue
+            if po.broker_order_id and str(o.get("order_id")) == str(po.broker_order_id):
+                return o
+            if not po.broker_order_id and o.get("instrument") == sym and o.get("direction") == side and \
+                    str(o.get("order_id")) not in mine and abs((_num(o.get("price")) or 0) - float(po.entry)) <= \
+                    10 ** -self._digits(po.instrument) / 2:
+                return o
+        return None
+
+    def place_limit(self, po) -> None:
+        self._check_live()
+        lots = self.lots_for(po.instrument, float(po.units))
+        if lots <= 0:
+            raise BrokerRejected(f"{int(float(po.units))} units is below Exness's smallest trade size for this instrument.")
+        self._guard(po.instrument, int(float(po.units)), float(po.risk_usd))
+        body = {"instrument": self.symbol(po.instrument), "side": "buy" if int(po.direction) == 1 else "sell", "type": "limit",
+                "volume": str(lots), "price": self._price(po.instrument, float(po.entry)),
+                "stop_loss_price": self._price(po.instrument, float(po.stop)), "comment": idem_key(po.client_order_id)[:31]}
+        if po.target is not None:
+            body["take_profit_price"] = self._price(po.instrument, float(po.target))
+        try:
+            r = self._send(self.host(), "POST", self._acct("trading") + "/orders", body=body, idem=idem_key(po.client_order_id))
+        except BrokerUncertain:
+            o = self._find_limit(po)
+            if o:
+                po.broker_order_id = str(o.get("order_id"))
+                self.db.commit()
+                return
+            raise
+        if r.status_code >= 500:
+            raise BrokerUncertain(f"Exness server error {r.status_code} on the limit order.")
+        if r.status_code >= 400:
+            raise BrokerRejected(f"Exness rejected the limit order: {self._err(r)}")
+        st = self._wait(r.json() or {})
+        if st.get("status") in ("rejected", "failed"):
+            raise BrokerRejected(f"Exness {st['status']} the limit order: {st.get('error_message') or st.get('error_code') or 'no reason given'}")
+        o = self._find_limit(po)
+        if not o:
+            raise BrokerUncertain("Exness accepted the limit order but it isn't visible yet.")
+        po.broker_order_id = str(o.get("order_id"))
+        self.db.commit()
+
+    def limit_state(self, po, now, bars=None, quote=None) -> str:
+        local = self.db.scalar(select(Position).where(Position.client_order_id == po.client_order_id))
+        if local is not None:
+            po.position_id = local.id
+            return "filled"
+        if self._find_limit(po):
+            return "pending"
+        found = self._unrecorded(po.instrument, int(po.direction), po.placed_at)
+        if found:  # the limit order is gone and a new position on this instrument and side appeared: it filled
+            from app.risk.engine import usd
+            units = float(found[0].get("volume") or 0) * self._contract(po.instrument)
+            risk = units * usd(po.instrument, abs(float(found[0]["open_price"]) - float(po.stop)), float(po.stop))
+            pos = self._record_open(found, po.client_order_id, limit_meta(po), po.instrument, risk, None, float(po.stop),
+                                    None if po.target is None else float(po.target))
+            po.position_id = pos.id
+            self.db.commit()
+            return "filled"
+        return "gone"
+
+    def cancel_limit(self, po) -> None:
+        if not po.broker_order_id:
+            o = self._find_limit(po)
+            if not o:
+                return
+            po.broker_order_id = str(o.get("order_id"))
+        r = self._send(self.host(), "DELETE", self._acct("trading") + f"/orders/{po.broker_order_id}",
+                       idem=idem_key("c-" + po.client_order_id))
+        if r.status_code == 404:
+            return
+        if r.status_code >= 400:
+            raise BrokerError(f"Exness could not cancel the limit order: {self._err(r)}")
+        st = self._wait(r.json() or {})
+        if st.get("status") in ("rejected", "failed") and self._find_limit(po):
+            raise BrokerError(f"Exness did not cancel the limit order: {st.get('error_message') or st.get('error_code') or 'no reason'}")
 
     def _delete(self, pos: Position, params: dict | None, idem: str) -> dict:
         r = self._send(self.host(), "DELETE", self._acct("trading") + f"/positions/{pos.broker_trade_id}", params=params, idem=idem)

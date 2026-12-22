@@ -71,6 +71,9 @@ def liquidate_all(db: Session, reason: str, actor: str, quotes: dict | None = No
         from app.trading.cycle import _quotes
         quotes = _quotes(db)[0]
     closed, failed = [], []
+    from app.trading import limits  # waiting limit orders first, so nothing new can fill while trades are closed
+    for what in limits.cancel_everywhere(db, reason, now):
+        failed.append({"id": None, "instrument": what, "error": "could not be cancelled yet"})
     for p in db.scalars(select(Position).where(Position.status == "open").order_by(Position.id)).all():
         try:
             close_position(db, p, reason, quotes, now)

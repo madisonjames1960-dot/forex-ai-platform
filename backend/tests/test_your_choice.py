@@ -35,7 +35,7 @@ def test_switch_on_by_choice_needs_the_flag_and_is_marked(client, auth, db, fake
     assert not dep.owner_choice
     ch = client.get("/api/trading/choosable", headers=auth).json()
     keys = {s["strategy"]: s for s in ch["strategies"]}
-    assert keys["slp"]["live_ok"] is False and keys["always"]["verdicts"]["EUR_USD"] == "promising"
+    assert keys["slp"]["live_ok"] is True and keys["always"]["verdicts"]["EUR_USD"] == "promising"
 
 
 def test_by_choice_trades_on_paper_labelled_your_choice(client, auth, db, fake):  # noqa: F811

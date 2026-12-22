@@ -44,6 +44,7 @@ class Proposal:
     strategy: str
     ref_price: float | None = None  # price when the signal was made (signal bar close)
     atr: float | None = None        # ATR(14) of the signal timeframe, in price units
+    limit_entry: float | None = None  # limit order: the trade can only open at this price (sized and checked from it)
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,12 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
     units, risk_usd, entry = 0, 0.0, None
     if q is not None and q.ask >= q.bid > 0:
         entry = q.ask if d == 1 else q.bid
+        if p.limit_entry is not None:
+            live = entry
+            entry = p.limit_entry
+            add("Limit price", (live - entry) * d > 0,
+                f"Limit {entry} is {'below' if d == 1 else 'above'} the live price {live}: the order waits for price to come back."
+                if (live - entry) * d > 0 else f"Price ({live}) is already past the limit {entry}: the setup is gone.")
         stop_dist = (entry - p.stop) * d
         add("Stop side", stop_dist > 0, f"Stop {p.stop} must be {'below' if d == 1 else 'above'} entry {entry}.")
         add("Stop distance", stop_dist >= lim.min_stop_pips * pip, f"Stop is {stop_dist / pip:.1f} pips away (minimum {lim.min_stop_pips}).")
@@ -245,7 +252,7 @@ def evaluate(p: Proposal, q: Quote | None, acct: AccountState, lim: Limits, ctl:
             k = stop_dist / p.atr
             add("Stop vs volatility", k >= lim.min_stop_atr - 1e-9,
                 f"Stop is {k:.2f}× ATR away (minimum {lim.min_stop_atr}×); tighter stops get hit by normal noise.")
-        if p.ref_price and stop_dist > 0:
+        if p.ref_price and stop_dist > 0 and p.limit_entry is None:  # a limit order can't fill worse than its price
             moved = (entry - p.ref_price) * d  # positive = price ran away from us since the signal
             pct = moved / stop_dist * 100
             add("Price moved since signal", pct <= lim.max_slippage_stop_pct,

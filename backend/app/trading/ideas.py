@@ -215,6 +215,8 @@ def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_rea
         q = quotes.get(idea.instrument)
         if not q or q.get("stale"):
             raise IdeaError(503, f"No fresh price for {idea.instrument.replace('_', '/')} right now, so nothing was placed. {err or ''}".strip())
+        if (idea.proposal or {}).get("limit"):  # SLP: approving creates the limit order (its own checks run)
+            return _approve_limit(db, idea, dep, broker, quotes, now, actor)
         px = q["ask"] if idea.direction == 1 else q["bid"]
         entry, stop = float(idea.entry_ref), float(idea.stop)
         if (px - entry) * idea.direction > abs(entry - stop) * MAX_DRIFT:
@@ -269,6 +271,38 @@ def approve(db: Session, idea: TradeIdea, now: datetime, actor: str, confirm_rea
     audit(db, actor, "trading.idea_approved", idea_id=idea.id, position_id=pos.id, broker=idea.broker,
           instrument=idea.instrument, units=int(result.units))
     return pos
+
+
+def _approve_limit(db: Session, idea: TradeIdea, dep: StrategyDeployment, broker, quotes: dict, now: datetime, actor: str):
+    from app.strategies import registry
+    from app.strategies.base import Signal
+    from app.trading import limits
+    from app.trading.cycle import _tested, broker_check, risk_check
+    strat = registry.get(db, idea.strategy)
+    lim = (idea.proposal or {})["limit"]
+    sig = Signal(idea.direction, float(idea.stop), None if idea.target is None else float(idea.target), idea.reason,
+                 entry=float(lim["entry"]), invalid_close=lim.get("invalid_close"))
+    summary, ok, bnote, _ = broker_check(db, broker, now)
+    result, _, _, _ = risk_check(db, broker, idea.instrument, idea.strategy, idea.direction, sig.stop, sig.target,
+                                 sig.entry, (idea.proposal or {}).get("atr"), quotes, now, summary, ok, bnote,
+                                 asking=True, tested=_tested(db, dep), limit_entry=sig.entry)
+    if not result.approved:
+        failed = "; ".join(c["detail"] for c in result.checks if not c["passed"])
+        _end(db, idea, "failed", f"A safety check said no at approval: {failed}"[:500], now)
+        raise IdeaError(409, f"A safety check said no when you approved, so nothing was placed: {failed}")
+    po = limits.create(db, broker, dep, strat, sig, result, idea.proposal or {}, idea.bar_time, now, result.checks)
+    if po is None:
+        _end(db, idea, "failed", "A limit order for this setup already exists.", now)
+        raise IdeaError(409, "A limit order for this setup already exists.")
+    if po.status == "cancelled":
+        _end(db, idea, "failed", po.end_reason or "The broker did not take the limit order.", now)
+        raise IdeaError(502, po.end_reason or "The broker did not take the limit order.")
+    idea.status, idea.decided_at = "approved", now
+    idea.note = ("You approved it. Limit order " + ("placed at the broker." if po.status == "placed"
+                                                    else "waits for its trading window.") + " " + limits.describe(po))
+    db.commit()
+    audit(db, actor, "trading.idea_approved_limit", idea_id=idea.id, order_id=po.id, broker=idea.broker)
+    return po
 
 
 def reject(db: Session, idea: TradeIdea, now: datetime, actor: str) -> None:

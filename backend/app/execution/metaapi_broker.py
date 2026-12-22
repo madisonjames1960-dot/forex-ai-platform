@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.models import Position
+from app.execution.broker import limit_meta
 from app.execution.oanda_broker import (ID_RE, AccountSummary, BrokerError, BrokerRejected, BrokerUncertain,
                                         RealBroker)
 from app.market_data.adapters.oanda import parse_time
@@ -308,6 +309,77 @@ class MetaApiBroker(RealBroker):
         if p:
             return self._record_open(p, client_order_id, meta, instrument, risk_usd, quote, stop, target)
         raise BrokerUncertain(f"{why} No position found yet. Reconciliation will check again.")
+
+    # ---------- limit orders ----------
+    def _find_order(self, po) -> dict | None:
+        for o in self._get("/orders"):
+            if o.get("clientId") == po.client_order_id or (po.broker_order_id and str(o.get("id")) == str(po.broker_order_id)):
+                return o
+        return None
+
+    def place_limit(self, po) -> None:
+        self._check_live()
+        coid = po.client_order_id
+        if not ID_RE.match(coid) or len(coid) > 26:
+            raise BrokerRejected("Invalid client order id.")
+        lots = self.lots_for(po.instrument, int(float(po.units)))
+        if lots <= 0:
+            raise BrokerRejected(f"{int(float(po.units))} units is below this broker's smallest trade size.")
+        self._guard(po.instrument, int(float(po.units)), float(po.risk_usd))
+        digits = int(self.spec(po.instrument).get("digits") or (3 if po.instrument.endswith("JPY") else 5))
+        body = {"actionType": "ORDER_TYPE_BUY_LIMIT" if int(po.direction) == 1 else "ORDER_TYPE_SELL_LIMIT",
+                "symbol": self.symbol(po.instrument), "volume": lots, "openPrice": round(float(po.entry), digits),
+                "stopLoss": round(float(po.stop), digits), "clientId": coid,
+                "expiration": {"type": "ORDER_TIME_SPECIFIED",
+                               "time": po.expires_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}}
+        if po.target is not None:
+            body["takeProfit"] = round(float(po.target), digits)
+        try:
+            r = self._req("POST", "/trade", json=body)
+        except BrokerUncertain:
+            o = self._find_order(po)
+            if o:
+                po.broker_order_id = str(o.get("id"))
+                self.db.commit()
+                return
+            raise
+        if r.status_code >= 500:
+            raise BrokerUncertain(f"MetaApi server error {r.status_code} on the limit order.")
+        if r.status_code >= 400:
+            raise BrokerRejected(f"MetaApi rejected the limit order: {_err(r)}")
+        j = r.json()
+        if j.get("stringCode") not in DONE_CODES:
+            raise BrokerRejected(f"The broker rejected the limit order: {j.get('message') or j.get('stringCode') or 'unknown reason'}")
+        po.broker_order_id = str(j.get("orderId") or "") or None
+        self.db.commit()
+
+    def limit_state(self, po, now, bars=None, quote=None) -> str:
+        local = self.db.scalar(select(Position).where(Position.client_order_id == po.client_order_id))
+        if local is not None:
+            po.position_id = local.id
+            return "filled"
+        p = self._find_by_client_id(po.client_order_id)
+        if p:
+            from app.risk.engine import usd
+            units = float(p["volume"]) * self._contract(po.instrument)
+            risk = units * usd(po.instrument, abs(float(p["openPrice"]) - float(po.stop)), float(po.stop))
+            pos = self._record_open(p, po.client_order_id, limit_meta(po), po.instrument, risk, None, float(po.stop),
+                                    None if po.target is None else float(po.target))
+            po.position_id = pos.id
+            self.db.commit()
+            return "filled"
+        return "pending" if self._find_order(po) else "gone"
+
+    def cancel_limit(self, po) -> None:
+        oid = po.broker_order_id or (self._find_order(po) or {}).get("id")
+        if not oid:
+            return
+        r = self._req("POST", "/trade", json={"actionType": "ORDER_CANCEL", "orderId": str(oid)})
+        if r.status_code >= 400:
+            raise BrokerError(f"MetaApi could not cancel the limit order: {_err(r)}")
+        j = r.json()
+        if j.get("stringCode") not in DONE_CODES and self._find_order(po):
+            raise BrokerError(f"The broker did not cancel the limit order: {j.get('message') or j.get('stringCode')}")
 
     def close(self, pos: Position, price: float | None, reason: str, now: datetime) -> Position:
         if pos.status != "open":

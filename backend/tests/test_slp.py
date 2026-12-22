@@ -175,12 +175,14 @@ def test_market_signals_still_work_the_old_way():
     assert len(r.trades) == 1 and r.trades[0].entry == pytest.approx(1.1020)  # next candle's open
 
 
-def test_slp_is_in_the_lab_but_not_live_yet(client, auth):
+def test_slp_is_in_the_lab_and_can_be_switched_on(client, auth):
     r = client.get("/api/lab/strategies", headers=auth).json()["strategies"]
     slp = [s for s in r if s["key"] == "slp"][0]
     assert slp["timeframe"] == "M15"
     r = client.post("/api/trading/deployments", headers=auth, json={"strategy": "slp", "instrument": "EUR_USD"})
-    assert r.status_code == 409 and "not switched on yet" in r.json()["detail"]
+    assert r.status_code == 409 and "by your choice" in r.json()["detail"]  # not Lab-passed: only by choice
+    r = client.post("/api/trading/deployments", headers=auth, json={"strategy": "slp", "instrument": "EUR_USD", "your_choice": True})
+    assert r.status_code == 201
     assert client.post("/api/lab/data/sync", headers=auth,
                        json={"instruments": ["EUR_USD"], "timeframe": "M15", "years": 5}).status_code == 422
 

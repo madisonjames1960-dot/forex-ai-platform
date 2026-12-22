@@ -546,3 +546,36 @@ class StopSuggestion(Owned, Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PendingOrder(Owned, Base):
+    """A limit order (SLP and other zone strategies): waiting for its trading window, then held at the broker with its
+    stop and target attached, until it fills (-> a Position) or a cancel rule ends it."""
+    __tablename__ = "pending_orders"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    deployment_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    client_order_id: Mapped[str] = mapped_column(String(64), unique=True)
+    broker: Mapped[str] = mapped_column(String(30))
+    broker_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    strategy: Mapped[str] = mapped_column(String(40))
+    version: Mapped[str] = mapped_column(String(20))
+    instrument: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[int] = mapped_column(Integer)
+    units: Mapped[float] = mapped_column(Numeric(20, 4))
+    entry: Mapped[float] = mapped_column(Numeric(18, 8))
+    stop: Mapped[float] = mapped_column(Numeric(18, 8))
+    target: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    invalid_close: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    risk_usd: Mapped[float] = mapped_column(Numeric(14, 2), default=0)
+    bar_time: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    active_from: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(12), default="waiting", index=True)  # waiting|placed|filled|cancelled
+    reason: Mapped[str] = mapped_column(Text, default="")
+    end_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    proposal: Mapped[dict] = mapped_column(JSON, default=dict)
+    position_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    placed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

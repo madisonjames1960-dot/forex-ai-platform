@@ -7,6 +7,7 @@ import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
 import { StopSuggestionsCard } from "@/components/StopSuggestions";
 import { ChooseStrategy } from "@/components/ChooseStrategy";
+import { LimitOrdersCard } from "@/components/LimitOrders";
 import { MemoryView, PlanView } from "@/components/TradePlan";
 import { VerdictBadge } from "@/components/lab";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
@@ -223,6 +224,8 @@ export default function TradingPage() {
         )}
       </Card>
 
+      <LimitOrdersCard />
+
       <Card title="Strategies">
         <p className="mb-3 text-sm text-muted">Combinations whose latest Lab verdict is <span className="text-up">Promising</span> switch on as proven. Any other strategy can be switched on by your choice (practice only, see below). Win rates come from prices each strategy never saw while it was tuned. R is the amount risked on a trade, so +0.20R means an average gain of a fifth of that.</p>
         {eligible.data?.items.length === 0 && <p className="text-sm text-muted">No Lab results yet. <Link href="/lab" className="text-accent-2 underline">Run a test in the Strategy Lab</Link>.</p>}
@@ -277,7 +280,7 @@ export default function TradingPage() {
           {decisions.data?.items.map((x) => (
             <li key={x.id} className="py-2 text-sm">
               <button className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => setOpenDecision(openDecision === x.id ? null : x.id)} aria-expanded={openDecision === x.id}>
-                <Badge tone={x.outcome === "approved" ? "up" : x.outcome === "ai_wait" || x.outcome === "unverified" || x.outcome === "proposed" ? "warn" : "down"}>{({ approved: "approved", rejected: "risk rejected", ai_rejected: "AI rejected", ai_wait: "AI wait", broker_rejected: "broker rejected", unverified: "not confirmed", no_edge: "no trade: edge not proven", proposed: "waiting for you" } as Record<string, string>)[x.outcome] ?? x.outcome}</Badge>
+                <Badge tone={x.outcome === "approved" ? "up" : x.outcome === "ai_wait" || x.outcome === "unverified" || x.outcome === "proposed" || x.outcome === "limit_order" ? "warn" : x.outcome === "limit_cancelled" ? "muted" : "down"}>{({ approved: "approved", rejected: "risk rejected", ai_rejected: "AI rejected", ai_wait: "AI wait", broker_rejected: "broker rejected", unverified: "not confirmed", no_edge: "no trade: edge not proven", proposed: "waiting for you", limit_order: "limit order", limit_cancelled: "limit order cancelled" } as Record<string, string>)[x.outcome] ?? x.outcome}</Badge>
                 {x.ai_decision && <Badge tone="accent">AI: {x.ai_decision}</Badge>}
                 <span className={x.direction === 1 ? "text-up" : "text-down"}>{x.direction === 1 ? "Buy" : "Sell"}</span>
                 <span>{x.instrument.replace("_", "/")}</span><span className="text-xs text-muted">{x.strategy}</span>

@@ -269,6 +269,8 @@ def _side(df: pd.DataFrame, ny: pd.DatetimeIndex, p: dict, spread: np.ndarray, b
 
 
 class SLP(Strategy):
+    stop_adds_spread = True  # the rulebook's stop buffer is 0.1 x ATR + spread (live: today's spread is added)
+
     def prepare(self, df, p):
         ny = df.index.tz_convert(NY)
         n = len(df)
@@ -304,6 +306,24 @@ class SLP(Strategy):
         return Signal(d, f * float(x["stop"][i]), f * float(x["target"][i]), reason,
                       entry=f * float(x["entry"][i]), active_from=int(x["from"][i]), expires=int(x["exp"][i]),
                       invalid_close=f * float(x["invalid"][i]))
+
+    def order_window(self, t):
+        """Live trading: when an order made at `t` (UTC, a candle's close) may fill: (from, until) in UTC. Inside a
+        window: from now until it ends. Otherwise the next London or New York open (weekdays, New York time)."""
+        from datetime import datetime as _dt, time as _time, timedelta as _td
+        from zoneinfo import ZoneInfo
+        tz = ZoneInfo(NY)
+        local = t.astimezone(tz)
+        for k in range(8):
+            day = (local + _td(days=k)).date()
+            if day.weekday() >= 5:
+                continue
+            for a, b in WINDOWS:
+                start = _dt.combine(day, _time(a), tz)
+                end = _dt.combine(day, _time(b), tz)
+                if local < end:
+                    return max(local, start).astimezone(t.tzinfo), end.astimezone(t.tzinfo)
+        raise ValueError("no trading window found")
 
     def keep_pending(self, i, a, p, sig):
         return bool((a["buy"] if sig.direction == 1 else a["sell"])["bias"][i] == 1)
