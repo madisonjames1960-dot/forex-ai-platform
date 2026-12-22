@@ -671,8 +671,22 @@ class ExnessBroker(RealBroker):
         return sorted(out, key=lambda x: x.time)
 
     def get_candles(self, instrument: str, granularity: str, count: int) -> list[Bar]:
-        n = min(max(count, 1), self.page_size)
-        rows = self._candles(instrument, self.TF[granularity], datetime.now(timezone.utc), -n)  # the newest n
+        """The newest `count` candles. Exness gives at most 1,000 per request, so longer histories (SLP needs
+        about 1,300 fifteen-minute candles) are read in pages going back in time."""
+        want, frm, rows, seen = max(count, 1), datetime.now(timezone.utc), [], set()
+        for _ in range(6):
+            n = min(want - len(rows), self.page_size)
+            if n <= 0:
+                break
+            chunk = [c for c in self._candles(instrument, self.TF[granularity], frm, -n) if c.get("time") not in seen]
+            if not chunk:
+                break
+            seen.update(c.get("time") for c in chunk)
+            rows = chunk + rows
+            oldest = min((_utc(c.get("time")) for c in chunk if _utc(c.get("time"))), default=None)
+            if oldest is None or len(chunk) < n:
+                break
+            frm = oldest
         return self._bars(rows, granularity)[-count:]
 
     def get_candles_page(self, instrument: str, granularity: str, start: datetime, count: int = 1000,

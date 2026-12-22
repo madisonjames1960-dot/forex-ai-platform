@@ -324,3 +324,30 @@ def test_exness_is_asked_once_and_pauses_when_told_to_slow_down(db, fx):  # noqa
     with pytest.raises(BrokerUncertain, match="slow down"):
         broker(db, fx).snapshot()  # paused: Exness is not asked again
     assert len(seen) == n + 1
+
+
+def test_exness_long_history_comes_in_pages(db, fx):  # noqa: F811
+    """SLP needs ~1,300 fifteen-minute candles; Exness gives 1,000 per request: the broker reads two pages."""
+    end = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    end -= timedelta(minutes=end.minute % 15)
+    calls = []
+
+    def market(req):
+        if not req.url.path.endswith("/candles"):
+            return None
+        q = req.url.params
+        frm, n = datetime.fromisoformat(q["from"].replace("Z", "+00:00")), int(q["count"])
+        calls.append(n)
+        assert n < 0 and abs(n) <= 1000
+        last = min(frm, end) - timedelta(minutes=15) if frm <= end else end
+        rows = [{"time": (last - timedelta(minutes=15 * k)).isoformat(), "volume": 1,
+                 "bid": {"open": 2650.1, "high": 2651.0, "low": 2649.0, "close": 2650.4},
+                 "ask": {"open": 2650.3, "high": 2651.2, "low": 2649.2, "close": 2650.6}} for k in range(abs(n))][::-1]
+        return httpx.Response(200, json={"candles": rows})
+
+    fx.extra = market
+    bars = broker(db, fx).get_candles("XAU_USD", "M15", 1300)
+    assert len(calls) == 2 and len(bars) == 1300
+    times = [b.time for b in bars]
+    assert times == sorted(times) and len(set(times)) == 1300
+    assert all((b - a) == timedelta(minutes=15) for a, b in zip(times, times[1:]))
