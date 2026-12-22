@@ -203,4 +203,39 @@ def test_history_sync_in_a_time_slice_pauses_and_keeps_its_place(db, monkeypatch
     monkeypatch.setattr(market, "adapter_for", lambda db, inst: Feed())
     with _pt.raises(JobYield):
         history.sync(Ctx(), db, ["XAU_USD"], "H1", 0.5)
-    assert Ctx.saved_partial == {"saved": {"XAU_USD": 500}} and Feed.calls == 2
+    assert Ctx.saved_partial["saved"] == {"XAU_USD": 500} and Feed.calls == 2
+    assert "XAU_USD" in Ctx.saved_partial["cursor"]  # the exact point to carry on from
+
+
+def test_history_with_a_hole_in_the_middle_is_downloaded_again(db, monkeypatch):
+    """An old block plus recent candles (with nothing between) must not count as complete history."""
+    from datetime import datetime, timedelta, timezone
+    from app.market_data.base import Bar
+    market.set_adapter(OandaAdapter("tok", "001", transport=history_transport([])))
+    monkeypatch.setattr(history, "PAUSE_BETWEEN_PAGES", 0)
+    end = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    old = end - timedelta(days=180)
+    market.store_bars(db, "XAU_USD", "H1", [Bar(old + timedelta(hours=k), 1, 1, 1, 1, 1, True, 0.3) for k in range(100)], "x")
+    market.store_bars(db, "XAU_USD", "H1", [Bar(end - timedelta(hours=k), 1, 1, 1, 1, 1, True, 0.3) for k in range(1, 100)], "x")
+    db.commit()
+    asked = []
+
+    class Feed:
+        feed_key, page_size, name = 7, 1000, "exness_practice"
+
+        def get_candles_page(self, inst, tf, start, count, include_first=True):
+            asked.append(start)
+            out = [Bar(start + timedelta(hours=k), 2650, 2651, 2649, 2650.5, 1, True, 0.3) for k in range(count)]
+            return [b for b in out if b.time < end]
+
+    class Ctx:
+        partial: dict = {}
+
+        def progress(self, *a):
+            pass
+
+    monkeypatch.setattr(market, "adapter_for", lambda db, inst: Feed())
+    history.sync(Ctx(), db, ["XAU_USD"], "H1", 0.5)
+    assert asked and asked[0] < old + timedelta(days=7)  # started from the beginning, not from the newest candle
+    n = db.scalar(select(func.count()).select_from(Candle).where(Candle.instrument == "XAU_USD"))
+    assert n >= 24 * 180 - 48
