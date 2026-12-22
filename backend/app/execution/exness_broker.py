@@ -109,6 +109,23 @@ def _utc(s: str | None) -> datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+SPEC_TTL = 6 * 3600     # server address, instrument names and contract details
+DETAILS_TTL = 300       # account settings
+QUOTE_TTL = 10          # live price for instruments Exness supplies (gold, silver ...)
+RATE_PAUSE = 60         # after Exness says "too many requests"
+_SHARED: dict = {}
+
+
+def _shared(api_key: str, account_id: str, env: str) -> dict:
+    """One store per Exness account for this server process, so the many short-lived connections (each page
+    load, each bot check) don't all ask Exness the same things again."""
+    k = hashlib.sha256(f"{env}|{api_key}|{account_id}".encode()).hexdigest()
+    if k not in _SHARED:
+        _SHARED[k] = {"host": None, "host_at": 0.0, "symbols": None, "symbols_at": 0.0, "cond": {}, "details": None,
+                      "details_at": 0.0, "quotes": {}, "pause_until": 0.0}
+    return _SHARED[k]
+
+
 class ExnessBroker(RealBroker):
     title = "Exness"
 
@@ -132,8 +149,12 @@ class ExnessBroker(RealBroker):
         self._host: str | None = creds.get("access_point") and safe_origin(creds["access_point"])
         self._c = httpx.Client(timeout=timeout, transport=transport, follow_redirects=False, trust_env=False)
         self._sleep = sleep
-        self._cond: dict[str, dict] = {}
-        self._symbols: dict[str, str] | None = None
+        sh = _shared(self._api_key, self.account_id, self.environment)
+        self._sh = sh
+        self._cond: dict[str, dict] = sh["cond"]
+        self._symbols: dict[str, str] | None = sh["symbols"] if sh["symbols_at"] > time.monotonic() - SPEC_TTL else None
+        if not self._host and sh["host"] and sh["host_at"] > time.monotonic() - SPEC_TTL:
+            self._host = sh["host"]
 
     # ---------- signing and transport ----------
     def _headers(self, method: str, path: str, body: bytes, idem: str) -> dict:
@@ -151,14 +172,21 @@ class ExnessBroker(RealBroker):
               idem: str = "") -> httpx.Response:
         if method != "GET" and not IDEM_RE.match(idem):
             raise BrokerError("Internal: an Exness order needs an idempotency key.")
+        left = self._sh["pause_until"] - time.monotonic()
+        if left > 0 and method == "GET":  # Exness asked us to slow down: don't make it worse (orders still go)
+            raise BrokerUncertain(f"Exness asked us to slow down; trying again in {int(left) + 1} s.")
         full = path + (("?" + urlencode(params)) if params else "")
         raw = json.dumps(body, separators=(",", ":")).encode() if body is not None else b""
         try:
-            return self._c.request(method, origin + full, content=raw or None, headers=self._headers(method, full, raw, idem))
+            r = self._c.request(method, origin + full, content=raw or None, headers=self._headers(method, full, raw, idem))
         except httpx.TimeoutException:
             raise BrokerUncertain("Exness did not answer in time.")
         except httpx.HTTPError:
             raise BrokerUncertain("Could not reach Exness.")
+        if r.status_code == 429 or (r.status_code >= 400 and "RATE_LIMIT" in self._err(r).upper()):
+            self._sh["pause_until"] = time.monotonic() + RATE_PAUSE
+            raise BrokerUncertain(f"Exness asked us to slow down (too many requests); pausing {RATE_PAUSE} s.")
+        return r
 
     @staticmethod
     def _err(r: httpx.Response) -> str:
@@ -181,6 +209,7 @@ class ExnessBroker(RealBroker):
         if j.get("account_id") not in (None, "", self.account_id):
             raise BrokerError("Exness answered for a different account.")
         self._host = safe_origin(str(j.get("access_point") or ""))
+        self._sh["host"], self._sh["host_at"] = self._host, time.monotonic()
         return self._host
 
     def _get(self, path: str, params: dict | None = None) -> dict:
@@ -194,7 +223,11 @@ class ExnessBroker(RealBroker):
 
     # ---------- account, instruments ----------
     def details(self) -> dict:
-        return self._get(self._acct("configuration") + "/account")
+        """Account settings (currency, leverage, status): they rarely change, so asked at most every few minutes."""
+        sh = self._sh
+        if sh["details"] is None or sh["details_at"] < time.monotonic() - DETAILS_TTL:
+            sh["details"], sh["details_at"] = self._get(self._acct("configuration") + "/account"), time.monotonic()
+        return sh["details"]
 
     def snapshot(self) -> dict:
         return self._get(self._acct("trading") + "/snapshot")
@@ -220,6 +253,7 @@ class ExnessBroker(RealBroker):
                 if pick:
                     out[inst] = pick
             self._symbols = out
+            self._sh["symbols"], self._sh["symbols_at"] = out, time.monotonic()
         return self._symbols.get(instrument)
 
     def instrument_for(self, name: str) -> str | None:
@@ -649,10 +683,17 @@ class ExnessBroker(RealBroker):
     def get_quotes(self, instruments: list[str]) -> list[Quote]:
         """Live bid/ask from the newest 5-second candle (Exness gives live ticks only over a websocket)."""
         out, now = [], datetime.now(timezone.utc)
+        qc = self._sh["quotes"]
         for inst in [i for i in instruments if i in CATALOGUE]:
+            hit = qc.get(inst)
+            if hit and hit[0] > time.monotonic() - QUOTE_TTL:
+                out.append(hit[1])
+                continue
             try:
                 rows = self._candles(inst, "S5", now, -1)
             except BrokerError:
+                if hit and hit[0] > time.monotonic() - 120:  # brief hiccup or slow-down: keep the last price
+                    out.append(hit[1])
                 continue
             if not rows:
                 continue
@@ -661,7 +702,9 @@ class ExnessBroker(RealBroker):
             if bid is None or ask is None or t is None:
                 continue
             # no candle for minutes = market closed or paused: the quote is kept but marked not tradeable
-            out.append(Quote(inst, t + timedelta(seconds=5), bid, ask, now - t < timedelta(minutes=3)))
+            q = Quote(inst, t + timedelta(seconds=5), bid, ask, now - t < timedelta(minutes=3))
+            qc[inst] = (time.monotonic(), q)
+            out.append(q)
         return out
 
     def test_connection(self) -> dict:

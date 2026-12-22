@@ -505,3 +505,9 @@ future and users with waiting limit orders. Test: `test_multi_user.py::test_cron
 Also seen: the owner's Exness demo 10001078393 reports a $0.00 balance (Settings showed $10,000 = paper account),
 which sizes every Exness trade to zero. That's the account's balance at Exness, not a parsing bug (matches the API
 schema); the owner needs to fund the demo in his Exness area.
+Also seen live: "Broker: Exness: REQUEST_RATE_LIMIT". Every page load and bot check made a new ExnessBroker that
+re-asked Exness for the server, instrument list, contract details and prices. Now `exness_broker._SHARED` keeps them
+per account for the process (server/instruments/conditions 6 h, account settings 5 min, prices 10 s); trading
+state (snapshot) is still read fresh. A 429 / RATE_LIMIT answer pauses all Exness reads for 60 s (orders still go).
+Test: `test_exness_is_asked_once_and_pauses_when_told_to_slow_down`. Suite 428.
+Owner chose: trade on Paper now (Exness demo shows $0), keep "Ask me first".

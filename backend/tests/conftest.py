@@ -93,3 +93,12 @@ def auth(client):
     assert r.status_code == 201
     TEST_USER["id"] = client.get("/api/auth/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"}).json()["id"]
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_exness_memory():
+    """What the app remembers about Exness accounts lives for the server process; each test starts clean."""
+    from app.execution import exness_broker
+    exness_broker._SHARED.clear()
+    yield
+    exness_broker._SHARED.clear()

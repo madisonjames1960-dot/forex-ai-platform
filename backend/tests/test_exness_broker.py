@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.brokers import service as svc
 from app.db.models import BrokerAccount, Position
 from app.execution import exness_broker as eb
-from app.execution.oanda_broker import BrokerError, BrokerRejected
+from app.execution.oanda_broker import BrokerError, BrokerUncertain, BrokerRejected
 from tests.test_trading import NOW, db  # noqa: F401
 
 PRIV = Ed25519PrivateKey.generate()
@@ -144,6 +144,7 @@ class FakeExness:
 
 @pytest.fixture
 def fx():
+    eb._SHARED.clear()  # each test starts with nothing remembered about the account
     return FakeExness()
 
 
@@ -290,3 +291,36 @@ def test_exness_prices_gold_for_the_platform(db, fx):
     bars = b.get_candles("XAU_USD", "M15", 50)
     assert len(bars) == 50 and bars[0].close == pytest.approx(2650.50) and bars[0].spread == pytest.approx(0.20)
     assert bars[0].complete
+
+
+def test_exness_is_asked_once_and_pauses_when_told_to_slow_down(db, fx):  # noqa: F811
+    """The app makes a new connection for every page load and bot check. They share what Exness already said
+    (server, instrument names, contract sizes, account settings, a price for 10 s), and when Exness answers
+    'too many requests' every read pauses for a minute instead of asking again."""
+    seen = []
+    real = fx.handle
+
+    def counting(req):
+        seen.append(req.url.path)
+        return real(req)
+
+    fx.handle = counting
+    for _ in range(5):
+        b = broker(db, fx)
+        b.summary()
+        b.lots_for("EUR_USD", 10000)
+    paths = lambda part: [p for p in seen if p.endswith(part)]  # noqa: E731
+    assert len(paths("/access-point")) == 1 and len(paths("/instruments")) == 1 and len(paths("/account")) == 1
+    assert len(paths("/conditions")) == 1 and len(paths("/snapshot")) == 5  # positions and money stay fresh
+
+    def limited(req):
+        seen.append(req.url.path)
+        return httpx.Response(429, json={"error": "REQUEST_RATE_LIMIT"})
+
+    fx.handle = limited
+    n = len(seen)
+    with pytest.raises(BrokerUncertain, match="slow down"):
+        broker(db, fx).snapshot()
+    with pytest.raises(BrokerUncertain, match="slow down"):
+        broker(db, fx).snapshot()  # paused: Exness is not asked again
+    assert len(seen) == n + 1
