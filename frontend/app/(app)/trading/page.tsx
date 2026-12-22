@@ -6,6 +6,7 @@ import { CONTROLS_EVENT } from "@/components/Controls";
 import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
 import { WatchlistCard } from "@/components/Watchlist";
+import { SafeSection } from "@/components/SafeSection";
 import { StopSuggestionsCard } from "@/components/StopSuggestions";
 import { ChooseStrategy } from "@/components/ChooseStrategy";
 import { LimitOrdersCard } from "@/components/LimitOrders";
@@ -190,8 +191,8 @@ export default function TradingPage() {
         </p>
       </Card>
 
-      <TradeIdeasCard />
-      <WatchlistCard />
+      <SafeSection name="Trades to approve"><TradeIdeasCard /></SafeSection>
+      <SafeSection name="Opportunity watchlist"><WatchlistCard /></SafeSection>
       <StopSuggestionsCard />
 
       <SignalsCard onBalance={ov.refresh} />
@@ -274,7 +275,7 @@ export default function TradingPage() {
         <ChooseStrategy onDone={() => { ov.refresh(); eligible.refresh(); }} />
       </Card>
 
-      <HealthCard />
+      <SafeSection name="Strategy health"><HealthCard /></SafeSection>
 
       <Card title="Decision journal" right={<span className="text-xs text-muted">tap a signal for a plain explanation</span>}>
         {decisions.data?.items.length === 0 && <p className="text-sm text-muted">No decisions yet. They appear when an enabled strategy gives a signal.</p>}
