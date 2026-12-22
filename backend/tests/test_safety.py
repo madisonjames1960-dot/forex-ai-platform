@@ -18,6 +18,7 @@ from tests import conftest
 from tests.conftest import make_user
 from tests.test_risk import ACCT, BUY, CTL, LIM, MKT, Q, failed
 from tests.test_trading import NOW, allow_unknown_calendar, db, fake, promising_run, start_paper  # noqa: F401
+from tests.conftest import automatic
 
 
 # ---------- risk engine: loss room ----------
@@ -165,6 +166,7 @@ def test_two_users_can_paper_trade_the_same_strategy_and_pair(client, auth, fake
         assert client.post("/api/trading/deployments", headers=h, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
         allow_unknown_calendar(client, h)
         assert client.post("/api/system/mode", headers=h, json={"mode": "paper"}).json()["new_trades_enabled"] is True
+        automatic(client, h)  # the owner's own switch: trades go out without a tap
     for uid in heads:
         db = next(get_db())
         bind(db, uid)

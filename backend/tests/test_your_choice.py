@@ -10,6 +10,7 @@ from tests.test_brokers import ANN_TOKEN, PW, connect, oanda_accounts, user  # n
 from tests.test_live import LIVE_ACCOUNT, _live_account, live_switch, starter_limits  # noqa: F401
 from tests.test_plan import THIN
 from tests.test_trading import NOW, allow_unknown_calendar, db, fake, promising_run  # noqa: F401
+from tests.conftest import automatic
 
 
 def test_switch_on_by_choice_needs_the_flag_and_is_marked(client, auth, db, fake):  # noqa: F811
@@ -43,6 +44,7 @@ def test_by_choice_trades_on_paper_labelled_your_choice(client, auth, db, fake):
                        json={"strategy": "always", "instrument": "EUR_USD", "your_choice": True}).status_code == 201
     allow_unknown_calendar(client, auth)
     client.post("/api/system/mode", headers=auth, json={"mode": "paper"})
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
     run_cycle(db, NOW)
     pos = db.scalars(select(Position)).all()
     d = db.scalars(select(Decision)).one()
@@ -70,6 +72,7 @@ def test_by_choice_never_trades_real_money(client, auth, fake, oanda_accounts, l
                        json={"strategy": "always", "instrument": "EUR_USD", "your_choice": True}).status_code == 201
     allow_unknown_calendar(client, ann)
     client.post("/api/system/mode", headers=ann, json={"mode": "paper"})
+    automatic(client, ann)  # the owner's own switch: trades go out without a tap
     client.post("/api/system/new-trades", headers=ann, json={"on": True})
     import app.trading.state as st_mod
     monkeypatch.setattr(st_mod, "demo_record", lambda *a, **k: (True, "Demo record: 25 trades, +0.30R per trade."))

@@ -8,7 +8,7 @@ from app.core.audit import audit
 from app.db.models import BacktestRun, Job, User
 from app.db.session import get_db
 from app.jobs import queue
-from app.lab import history
+from app.lab import diagnose, history
 from app.market_data import service as market
 from app.market_data.base import ProviderError
 from app.market_data.instruments import CATALOGUE, MAJORS
@@ -54,8 +54,9 @@ class BacktestIn(BaseModel):
     timeframe: str = "H1"
     years: float = Field(5, ge=1, le=10)
     risk_pct: float = Field(0.5, gt=0, le=2)
-    slippage_pips: float = Field(0.5, ge=0, le=5)
+    slippage_pips: float = Field(0.5, ge=0, le=50)  # in the instrument's pips (gold: 0.01, so $0.20 = 20 pips)
     commission_per_100k: float = Field(0.0, ge=0, le=20)
+    commission_per_lot: float = Field(0.0, ge=0, le=50)  # USD per side per standard lot (gold: 100 oz)
     spread_multiplier: float = Field(1.0, ge=0.5, le=3)
 
     _p = field_validator("instruments")(lambda cls, v: _pairs(v))
@@ -145,4 +146,20 @@ def run_detail(run_id: int, db: Session = Depends(get_db), _: User = Depends(get
             "description": s.description if s else "", "version": r.version, "instrument": r.instrument,
             "timeframe": r.timeframe, "period_start": r.period_start.isoformat(), "period_end": r.period_end.isoformat(),
             "params": r.params, "costs": r.costs, "verdict": r.verdict, "summary": r.summary,
-            "created_at": r.created_at.isoformat(), "label": "Historical simulation - not a guarantee of future results"}
+            "created_at": r.created_at.isoformat(), "label": "Historical simulation - not a guarantee of future results",
+            "diagnosis": diagnose.diagnose(r.summary, r.costs, r.verdict)}
+
+
+@router.get("/diagnosis")
+def lab_diagnosis(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Why the latest test of each strategy x instrument passed or failed: sample size, strategy logic, costs,
+    overfitting or market conditions, each with its numbers. Read-only."""
+    latest: dict = {}
+    for r in db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc())).all():
+        latest.setdefault((r.strategy, r.instrument), r)
+    out = diagnose.report(list(latest.values()))
+    names = registry.names(db)
+    for row in out["runs"]:
+        row["strategy_name"] = names.get(row["strategy"], row["strategy"])
+    out["runs"].sort(key=lambda x: (x["strategy"], x["instrument"]))
+    return out

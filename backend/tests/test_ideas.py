@@ -31,7 +31,7 @@ def test_find_now_proposes_and_places_nothing_until_approved(client, auth, db, f
     i = res["ideas"][0]
     assert i["side"] == "Buy" and i["pair"] == "EUR/USD" and i["status"] == "pending" and i["lots"] > 0
     assert positions(db) == 0
-    assert st.system_state(db).ask_until == st.day_start(NOW) + timedelta(days=1)
+    assert st.system_state(db).ask_until == ideas.ALWAYS  # no end time: it never turns into automatic trading
     assert db.scalar(select(Decision.outcome).order_by(Decision.id.desc())) == "proposed"
     # asking again in the same hour finds the same idea, not a second one
     again = ideas.find_now(db, NOW + timedelta(minutes=1), "owner@example.com")
@@ -136,7 +136,7 @@ def test_approve_and_reject_over_http(client, auth, db, fake):
     row.expires_at = datetime.now(timezone.utc) + timedelta(minutes=5)  # the test clock is in the past; the API uses now
     db.commit()
     out = client.get("/api/trade-ideas", headers=auth).json()
-    assert out["items"][0]["id"] == i["id"] and out["asking_until"]
+    assert out["items"][0]["id"] == i["id"] and out["asking"] and out["approval_required"]
     assert client.post("/api/trade-ideas/999/approve", headers=auth, json={}).status_code == 404
     assert client.post(f"/api/trade-ideas/{i['id']}/reject", headers=auth).json()["idea"]["status"] == "rejected"
     assert client.post(f"/api/trade-ideas/{i['id']}/approve", headers=auth, json={}).status_code == 409

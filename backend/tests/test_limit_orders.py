@@ -13,6 +13,7 @@ from app.strategies.base import Signal, Strategy
 from app.strategies.library import STRATEGIES
 from app.trading.cycle import run_cycle
 from tests.test_trading import allow_unknown_calendar, db  # noqa: F401
+from tests.conftest import automatic
 
 NOW = datetime(2026, 12, 16, 14, 0, tzinfo=timezone.utc)  # Wednesday
 ENTRY, STOP, TARGET, INVALID = 1.0990, 1.0970, 1.1040, 1.0975
@@ -74,6 +75,7 @@ def start(client, auth):
     assert r.status_code == 201, r.text
     allow_unknown_calendar(client, auth)
     assert client.post("/api/system/mode", headers=auth, json={"mode": "paper"}).json()["new_trades_enabled"] is True
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
 
 
 def orders(db):
@@ -243,6 +245,7 @@ def test_real_slp_strategy_places_its_limit_order_live(client, auth, db, monkeyp
     assert r.status_code == 201
     allow_unknown_calendar(client, auth)
     client.post("/api/system/mode", headers=auth, json={"mode": "paper"})
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
     run_cycle(db, t_close + timedelta(minutes=1))
     pos = orders(db)
     d = db.scalars(select(Decision).order_by(Decision.id.desc())).first()

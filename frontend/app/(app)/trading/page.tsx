@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
+import { WatchlistCard } from "@/components/Watchlist";
 import { StopSuggestionsCard } from "@/components/StopSuggestions";
 import { ChooseStrategy } from "@/components/ChooseStrategy";
 import { LimitOrdersCard } from "@/components/LimitOrders";
@@ -61,7 +62,7 @@ export default function TradingPage() {
       ? (live ? `Start REAL-MONEY trading? Enabled strategies will open real trades with your real money at ${bi?.title ?? "your broker"} when the risk engine approves them. You can lose money.`
         : d?.broker.name === "signals" ? "Start sending signals? When a strategy that passed the Lab finds a trade and the risk checks approve it, you get a signal to place yourself at your broker. Nothing is sent to any broker."
         : d?.broker.real_broker ? `Start practice trading? Enabled strategies will send demo orders to your ${bi?.title ?? "broker"} demo account. No real money is used.`
-        : "Start paper trading? Enabled strategies will open SIMULATED trades at live prices when the risk engine approves them. No real money is used.")
+        : "Start paper trading? When an enabled strategy finds a trade and the risk engine approves it, it waits for your Approve (unless you switched automatic trading on). Trades are SIMULATED at live prices; no real money is used.")
       : "Stop trading? No new trades will open. Open positions are still managed until they close.";
     if (window.confirm(text)) act(() => post("/api/system/mode", { mode }), mode === "paper" ? "Trading is on." : "Back to analysis only.");
   };
@@ -190,6 +191,7 @@ export default function TradingPage() {
       </Card>
 
       <TradeIdeasCard />
+      <WatchlistCard />
       <StopSuggestionsCard />
 
       <SignalsCard onBalance={ov.refresh} />

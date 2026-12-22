@@ -34,6 +34,7 @@ TYPICAL_SPREAD_PIPS = {k: v.typical_spread_pips for k, v in _CAT.items()}
 class Costs:
     slippage_pips: float = 0.5
     commission_per_100k: float = 0.0  # USD per side per 100k units (OANDA standard pricing is spread-only)
+    commission_per_lot: float = 0.0   # USD per side per standard lot (100k units for FX, 100 oz for gold, 5,000 oz silver)
     spread_multiplier: float = 1.0
     # Overnight financing (swap), charged per rollover (≈17:00 New York; Wednesday counts 3 for the weekend).
     # Real swap differs by broker, pair and direction and can even be paid to you; 0 = not modelled.
@@ -126,6 +127,8 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
     spread = df["spread"].to_numpy(dtype=float) if "spread" in df else np.full(len(df), np.nan)
     spread = np.where(np.isfinite(spread) & (spread > 0), spread, default_spread) * costs.spread_multiplier
     slip = costs.slippage_pips * pip
+    from app.market_data.instruments import CATALOGUE
+    contract = CATALOGUE[instrument].contract_size if instrument in CATALOGUE else 100_000
     times = df.index
     end = len(df) if end is None else min(end, len(df))
     start = max(start, strategy.warmup, 1)
@@ -144,7 +147,8 @@ def run(df: pd.DataFrame, arrays: dict, strategy: Strategy, params: dict, instru
         d = pos["dir"]
         pnl_quote = (price - pos["entry"]) * d * pos["units"]
         pnl = _usd(instrument, pnl_quote, price)
-        commission = costs.commission_per_100k * pos["units"] / 100_000 * 2
+        commission = (costs.commission_per_100k * pos["units"] / 100_000
+                      + costs.commission_per_lot * pos["units"] / contract) * 2
         pnl -= commission
         nights = rollovers(times[pos["i"]], times[i])
         swap = _usd(instrument, costs.swap_pips_per_night * pip * pos["units"] * nights, price) if nights else 0.0

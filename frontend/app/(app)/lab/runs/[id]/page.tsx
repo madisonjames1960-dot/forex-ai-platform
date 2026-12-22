@@ -2,7 +2,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { fmtR, num, VERDICT, VerdictBadge } from "@/components/lab";
+import { DiagnosisCard, fmtR, num, VERDICT, VerdictBadge } from "@/components/lab";
 import { Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, decimals, Group, Metrics, Overfitting, Recommendation, RunDetail } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
@@ -103,6 +103,7 @@ export default function RunPage() {
         <p className="mt-3 text-xs text-muted">{r.label}.</p>
       </div>
 
+      <Card title="Why it passed or failed"><DiagnosisCard d={r.diagnosis} /></Card>
       <Advice rec={s.recommendation} of={s.overfitting} />
 
       <Card title="Equity over the whole period (chosen settings)">

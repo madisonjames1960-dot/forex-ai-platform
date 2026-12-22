@@ -528,3 +528,20 @@ GBP/USD + gold, Price action EUR/USD, Market structure EUR/USD, SLP gold.
 - `market_data.service.get_candles`: if the user's broker feed fails, the error is logged, then the platform's own
   data account (OANDA) is tried for live candles before falling back to stored (not live) candles.
 - Tests: second call in `test_exness_long_history_comes_in_pages`; `test_broker_candle_failure_falls_back_to_platform_live_data`.
+
+## Opportunity engine + manual approval 24/7 (not yet deployed; waiting for the owner's go-ahead)
+- Manual approval: `system_state.auto_approve` (default false). `ideas.asking()` = a "find me a trade" window, or
+  paper trading with auto off. The cycle sends nothing while `needs_tap`, and re-reads the switch right before any
+  order. Only `POST /api/trading/automatic {on, confirm:"I want automatic trades"}` (owner) sets it; a static test
+  checks nothing else writes it. "Ask me first" windows no longer end at 17:00 NY.
+- Strategy conditions: `Strategy.conditions()` / `assess()` for all 8 built-ins and custom methods; tests prove they
+  agree exactly with `signal()` and use no later prices. Signals and Lab results are unchanged (no version bump).
+- Watchlist: `app/trading/watch.py`, table `opportunities` (migration `f3a4b5c6d7e8`). Every priced instrument x
+  every strategy; scan every 4 min, 40 s budget, oldest instruments first. Stages: candidate / rejected / almost /
+  developing / invalidated / none / no_data. score = rules met / rules (never a win chance). Complete setups get a
+  dry-run risk check; permission checks are shown apart. `GET /api/watchlist`, `POST /api/watchlist/scan`.
+- Cycle: "No setup this hour" replaced by the strategy's own summary; candles saved only the newest 50 per fetch.
+- Lab: `app/lab/diagnose.py` + `GET /api/lab/diagnosis` (sample / logic / costs / overfit / conditions, with numbers);
+  run page shows it; `Costs.commission_per_lot` (gold lot = 100 oz); slippage up to 50 pips; Lab lists every priced
+  instrument (testing is not permission to trade).
+- Strategy health: `activity` per running strategy (signals, outcomes, top blocks, vs Lab rate; flags "too quiet").

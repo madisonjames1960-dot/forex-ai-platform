@@ -55,7 +55,9 @@ export function IdeaBox({ idea, onDone }: { idea: TradeIdea; onDone: () => void 
         <span>Entry about <b>{idea.entry}</b>{idea.price_now !== null && pending && <span className="text-muted"> (now {idea.price_now})</span>}</span>
         <span>Stop loss <b className="text-down">{idea.stop}</b></span>
         <span>Take profit <b className="text-up">{idea.target ?? "none"}</b></span>
-        <span>Money at risk <b>{usd(idea.risk_usd)}</b></span>
+        <span>Money at risk <b>{usd(idea.risk_usd)}</b>{idea.risk_pct != null && <span className="text-muted"> ({idea.risk_pct}% of account)</span>}</span>
+        <span>Size <b>{idea.lots.toFixed(2)} lots</b></span>
+        <span>Strategy <b>{idea.plan?.strategy_name ?? idea.strategy}</b>{idea.limit_entry && <span className="text-muted"> (limit order)</span>}</span>
       </div>
       {idea.reason && <p className="mt-1 text-xs text-muted">{idea.reason}</p>}
       {idea.plan ? <PlanView plan={idea.plan} compact={!pending} /> : idea.odds && <p className="mt-1 text-xs text-muted">{idea.odds}</p>}
@@ -95,18 +97,22 @@ export function TradeIdeasCard() {
   };
   const stop = async () => {
     setBusy(true);
-    try { await api("/api/trade-ideas/stop", { method: "POST" }); } finally { setBusy(false); q.refresh(); setMsg("Back to normal: no more trades to approve."); }
+    try { await api("/api/trade-ideas/stop", { method: "POST" }); } finally { setBusy(false); q.refresh(); setMsg("Stopped looking. Paper trading (if on) still asks before every trade."); }
   };
   return (
-    <Card title="Trades to approve" right={d.asking
-      ? <button onClick={stop} disabled={busy} className="text-xs text-muted underline">Stop asking</button>
+    <Card title="Trades to approve" right={d.trading_on
+      ? <Button variant="ghost" className="!px-3 !py-1.5 text-xs" disabled={busy} onClick={find}>Look again now</Button>
       : <Button className="!px-3 !py-1.5 text-xs" disabled={busy} onClick={find}>Find a trade now</Button>}>
+      <ApprovalSwitch automatic={d.automatic} onChange={q.refresh} />
       <p className="mb-3 text-sm text-muted">
-        {d.asking && d.asking_until
-          ? `Ask me first is on until ${new Date(d.asking_until).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}. Each trade the bot finds waits here for your Approve or Reject, and you get an alert. Nothing is placed without your tap.`
-          : "Tap Find a trade now, or tell the Tutor \"I want to trade today\". The bot looks only at strategies that passed the Lab, with every safety check, and each trade waits for your Approve or Reject."}
+        {d.trading_on
+          ? (d.automatic
+            ? "The bot is looking for trades and placing them by itself (you switched automatic trading on). Every risk check still applies."
+            : "The bot is looking for trades. Each one waits here for your Approve or Reject, and you get an alert. Nothing is placed without your tap.")
+          : "Tap Find a trade now, or tell the Tutor \"I want to trade today\". Each trade the bot finds waits here for your Approve or Reject."}
       </p>
-      {d.asking && <Button variant="ghost" className="mb-3 !px-3 !py-1.5 text-xs" disabled={busy} onClick={find}>Look again now</Button>}
+      {d.trading_on && !d.automatic && (
+        <button onClick={stop} disabled={busy} className="mb-3 block text-xs text-muted underline">Stop looking for trades (paper mode keeps looking until you stop paper trading)</button>)}
       {msg && <p className="mb-3 whitespace-pre-line text-sm">{msg}</p>}
       <div className="space-y-2">
         {pending.map((i) => <IdeaBox key={i.id} idea={i} onDone={q.refresh} />)}
@@ -114,4 +120,42 @@ export function TradeIdeasCard() {
       </div>
     </Card>
   );
+}
+
+const AUTO_SENTENCE = "I want automatic trades";
+
+/** Manual approval is on 24/7 by default. Only the owner can switch automatic trading on, by typing the sentence. */
+function ApprovalSwitch({ automatic, onChange }: { automatic: boolean; onChange: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = async (on: boolean) => {
+    setBusy(true); setErr(null);
+    try {
+      await api("/api/trading/automatic", { method: "POST", body: JSON.stringify({ on, confirm: on ? text : "" }) });
+      setOpen(false); setText(""); onChange();
+    } catch (e) { setErr(e instanceof ApiError ? e.message : "Request failed"); } finally { setBusy(false); }
+  };
+  if (automatic) return (
+    <div className="mb-3 rounded-xl border border-warn bg-warn/5 p-3 text-sm">
+      <p><b>Automatic trading is ON.</b> Trades go out without your tap (risk checks still apply).</p>
+      <Button className="mt-2 !px-3 !py-1.5 text-xs" disabled={busy} onClick={() => set(false)}>Turn off: ask me before every trade</Button>
+      {err && <p className="mt-1 text-xs text-down">{err}</p>}
+    </div>);
+  return (
+    <div className="mb-3 rounded-xl border border-up/40 bg-up/5 p-3 text-sm">
+      <p><b>Manual approval is on, 24/7.</b> Every trade, paper included, waits for your Approve. No timer, strategy or schedule changes this.</p>
+      {!open
+        ? <button className="mt-1 text-xs text-muted underline" onClick={() => setOpen(true)}>Switch automatic trading on…</button>
+        : <div className="mt-2 space-y-2">
+            <p className="text-xs">To let the bot place trades without asking, type: <b>{AUTO_SENTENCE}</b></p>
+            <input className="w-full rounded-lg border border-line bg-panel-2 px-2 py-1.5 text-sm" value={text} onChange={(e) => setText(e.target.value)} placeholder={AUTO_SENTENCE} />
+            <div className="flex gap-2">
+              <Button variant="ghost" className="!px-3 !py-1.5 text-xs" disabled={busy} onClick={() => { setOpen(false); setText(""); }}>Cancel</Button>
+              <Button className="!px-3 !py-1.5 text-xs" disabled={busy || text.trim() !== AUTO_SENTENCE} onClick={() => set(true)}>Switch on</Button>
+            </div>
+          </div>}
+      {err && <p className="mt-1 text-xs text-down">{err}</p>}
+    </div>);
 }

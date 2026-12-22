@@ -1,10 +1,10 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { fmtR, JobProgress, num, VerdictBadge } from "@/components/lab";
+import { fmtR, JobProgress, LabDiagnosisPanel, num, VerdictBadge } from "@/components/lab";
 import { LearnFromVideo } from "@/components/learn-video";
 import { Button, Card, ErrorNote, Skeleton } from "@/components/ui";
-import { api, ApiError, Coverage, Job, StrategyInfo } from "@/lib/api";
+import { api, ApiError, Coverage, Job, LabDiagnosis, StrategyInfo } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
 import { useJobDriver } from "@/lib/useJobDriver";
 
@@ -47,7 +47,10 @@ export default function LabPage() {
   const [btPairs, setBtPairs] = useState<string[]>(MAJORS);
   useEffect(() => {
     api<{ instruments: { instrument: string }[] }>("/api/market/instruments")
-      .then((r) => { const l = r.instruments.map((x) => x.instrument); if (l.length) { setPAIRS(l); setSyncPairs(l); setBtPairs(l); } })
+      .then((r) => { const l = r.instruments.map((x) => x.instrument); if (l.length) { setSyncPairs(l); setBtPairs(l); } })
+      .catch(() => {});
+    api<{ instruments: { instrument: string }[] }>("/api/market/instruments?all=true")  // testing any priced instrument is not permission to trade it
+      .then((r) => { const l = r.instruments.map((x) => x.instrument); if (l.length) setPAIRS(l); })
       .catch(() => {});
   }, []);
   const [btStrats, setBtStrats] = useState<string[] | null>(null);
@@ -55,6 +58,8 @@ export default function LabPage() {
   const [risk, setRisk] = useState(0.5);
   const [slip, setSlip] = useState(0.5);
   const [comm, setComm] = useState(0);
+  const [commLot, setCommLot] = useState(0);
+  const diag = usePolling(() => api<LabDiagnosis>("/api/lab/diagnosis"), 600000, "", "lab-diagnosis");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const allStrats = useMemo(() => strategies.data?.strategies.map((s) => s.key) ?? [], [strategies.data]);
@@ -153,11 +158,12 @@ export default function LabPage() {
               <div className="flex flex-wrap items-center gap-2 text-sm"><span className="text-muted">Years:</span>{YEARS.map((y) => <Toggle key={y} on={btYears === y} label={String(y)} onClick={() => setBtYears(y)} />)}</div>
               <div className="grid grid-cols-3 gap-3">
                 <NumField label="Risk %" value={risk} onChange={setRisk} step={0.05} min={0.05} max={2} hint="per trade" />
-                <NumField label="Slippage" value={slip} onChange={setSlip} step={0.1} min={0} max={5} hint="pips" />
+                <NumField label="Slippage" value={slip} onChange={setSlip} step={0.1} min={0} max={50} hint="pips (gold: 0.01 each)" />
                 <NumField label="Commission" value={comm} onChange={setComm} step={0.5} min={0} max={20} hint="$ per 100k/side" />
+                <NumField label="Commission per lot" value={commLot} onChange={setCommLot} step={0.5} min={0} max={50} hint="$ per lot/side (gold lot = 100 oz)" />
               </div>
               <Button disabled={busy || chosenStrats.length === 0 || btPairs.length === 0}
-                onClick={() => post("/api/lab/backtests", { strategies: chosenStrats, instruments: btPairs, years: btYears, risk_pct: risk, slippage_pips: slip, commission_per_100k: comm },
+                onClick={() => post("/api/lab/backtests", { strategies: chosenStrats, instruments: btPairs, years: btYears, risk_pct: risk, slippage_pips: slip, commission_per_100k: comm, commission_per_lot: commLot },
                   `Test started: ${chosenStrats.length} strategies × ${btPairs.length} pairs.`)}>
                 Start test
               </Button>
@@ -198,6 +204,8 @@ export default function LabPage() {
         )}
       </Card>
 
+      {diag.data && diag.data.total > 0 && (
+        <Card title="Why tests pass or fail"><LabDiagnosisPanel d={diag.data} /></Card>)}
       <Card title="Strategies">
         {strategies.data?.strategies.map((s) => (
           <div key={s.key} className="border-b border-line/60 py-2 last:border-0">

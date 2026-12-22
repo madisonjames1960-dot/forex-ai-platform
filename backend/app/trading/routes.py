@@ -107,6 +107,41 @@ def cycle_now(db: Session = Depends(get_db), user: User = Depends(get_current_us
     return out
 
 
+# ---------------- watchlist ----------------
+
+@router.get("/api/watchlist")
+def watchlist(all: bool = False, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Every strategy on every supported instrument: rules met and pending, market, stage, and for complete setups
+    the full trade check. Detection only. score = share of a strategy's entry rules met, not a chance of winning."""
+    from app.trading import watch
+    items, counts = watch.listing(db, _latest_runs(db), include_quiet=all)
+    newest = max((i["updated_at"] for i in items), default=None)
+    return {"items": items, "counts": counts, "stages": watch.STAGES, "updated_at": newest,
+            "instruments": watch.watched(db),
+            "note": "Score = how many of the strategy's own entry rules are met now. It is not a chance of winning."}
+
+
+@router.post("/api/watchlist/scan")
+def watchlist_scan(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.execution.oanda_broker import BrokerError
+    from app.trading import watch
+    from app.trading.cycle import broker_check, make_broker
+    now = datetime.now(timezone.utc)
+    quotes, _err = _quotes(db)
+    try:
+        broker = make_broker(db)
+        summary, ok, note, _n = broker_check(db, broker, now)
+    except BrokerError as e:
+        broker, summary, ok, note = None, None, False, f"Broker: {e}"
+    try:
+        out = watch.scan(db, broker, quotes, now, summary, ok, note, force=True)
+    finally:
+        if hasattr(broker, "close_session"):
+            broker.close_session()
+    audit(db, user.email, "watchlist.scan", **{k: v for k, v in out.items() if k != "seconds"})
+    return out
+
+
 # ---------------- deployments ----------------
 
 @router.get("/api/trading/eligible")
@@ -326,7 +361,8 @@ def set_mode(body: ModeIn, db: Session = Depends(get_db), user: User = Depends(g
     s.new_trades_enabled = body.mode == "paper" and not s.emergency_stop
     db.commit()
     audit(db, user.email, "system.mode", before=before, after=body.mode)
-    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop}
+    return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop,
+            "approval_required": not s.auto_approve}
 
 
 class SwitchIn(BaseModel):
@@ -793,7 +829,9 @@ def trade_ideas(limit: int = 10, db: Session = Depends(get_db), _: User = Depend
     rows = db.scalars(select(TradeIdea).order_by(TradeIdea.id.desc()).limit(min(max(limit, 1), 50))).all()
     quotes = _quotes(db)[0] if any(r.status == "pending" for r in rows) else {}
     s = st.system_state(db)
-    return {"asking": ideas.asking(db, now), "asking_until": s.ask_until.isoformat() if s.ask_until else None,
+    return {"asking": ideas.asking(db, now),
+            "approval_required": not s.auto_approve, "automatic": bool(s.auto_approve),
+            "trading_on": ideas.trading_on(s, now), "asking_until": None,
             "items": [ideas.as_dict(r, quotes) for r in rows]}
 
 
@@ -808,6 +846,25 @@ def stop_asking(db: Session = Depends(get_db), user: User = Depends(get_current_
     from app.trading import ideas
     ideas.stop_window(db, user.email)
     return {"asking": False}
+
+
+AUTO_CONFIRM = "I want automatic trades"
+
+
+class AutomaticIn(BaseModel):
+    on: bool
+    confirm: str = ""
+
+
+@router.post("/api/trading/automatic")
+def automatic_trading(body: AutomaticIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The owner's own switch. Off (the default): every trade, paper included, waits for Approve, 24/7.
+    On needs the exact confirmation sentence, typed by the owner. No timer, strategy, scheduler or AI command calls this."""
+    from app.trading import ideas
+    if body.on and body.confirm.strip() != AUTO_CONFIRM:
+        raise HTTPException(422, f'To let trades go out without your tap, type exactly: "{AUTO_CONFIRM}".')
+    ideas.set_automatic(db, body.on, user.email, datetime.now(timezone.utc))
+    return {"automatic": body.on, "approval_required": not body.on}
 
 
 class IdeaApproveIn(BaseModel):

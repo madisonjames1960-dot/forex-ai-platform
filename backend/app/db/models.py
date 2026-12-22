@@ -57,6 +57,10 @@ class SystemState(Owned, Base):
     emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
     # "Ask me first" (started by "I want to trade today"): until this time, trades become ideas to approve, never orders.
     ask_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Automatic trading: off = every trade (paper included) waits for the owner's Approve, 24/7. Only the owner's own
+    # confirmed switch turns it on; no timer, strategy, scheduler or AI command can.
+    auto_approve: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    auto_approve_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | <oanda|ctrader|metaapi>_<practice|live>
@@ -588,3 +592,33 @@ class Lease(Base):
     name: Mapped[str] = mapped_column(String(120), primary_key=True)
     owner: Mapped[str] = mapped_column(String(64))
     until: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class Opportunity(Owned, Base):
+    """The watchlist: where each strategy stands on each watched instrument, refreshed by the scanner. Only an
+    explanation; nothing here places a trade. score = share of the strategy's own entry rules met (not a win chance)."""
+    __tablename__ = "opportunities"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    strategy: Mapped[str] = mapped_column(String(40))
+    instrument: Mapped[str] = mapped_column(String(16))
+    timeframe: Mapped[str] = mapped_column(String(4))
+    direction: Mapped[str | None] = mapped_column(String(4), nullable=True)  # buy | sell
+    ready: Mapped[bool] = mapped_column(Boolean, default=False)
+    score: Mapped[int] = mapped_column(Integer, default=0)
+    met: Mapped[int] = mapped_column(Integer, default=0)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    conditions: Mapped[list] = mapped_column(JSON, default=list)
+    invalidation: Mapped[str] = mapped_column(Text, default="")
+    market: Mapped[dict] = mapped_column(JSON, default=dict)
+    check: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # trade check for a ready setup (nothing sent)
+    # none | developing | almost | candidate | rejected | invalidated | no_data (see app/trading/watch.py STAGES)
+    stage: Mapped[str] = mapped_column(String(12), default="none", server_default="none")
+    stage_note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    price: Mapped[float | None] = mapped_column(Numeric(18, 8), nullable=True)
+    data_ok: Mapped[bool] = mapped_column(Boolean, default=True)
+    data_note: Mapped[str] = mapped_column(Text, default="")
+    bar_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (Index("uq_opportunity_user_strategy_pair", "user_id", "strategy", "instrument", unique=True),)

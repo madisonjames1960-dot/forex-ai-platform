@@ -419,3 +419,23 @@ def test_tutor_tools_return_platform_data(client, auth, db, fake, cal_known):
     assert acts == []  # reading never performs an action
     dep = db.scalars(select(StrategyDeployment)).one()
     assert dep.enabled is True  # and never switches anything off
+
+
+def test_health_flags_a_strategy_that_fires_far_less_than_tested(client, auth, db, fake):
+    start_paper(client, auth, db)
+    dep = db.scalar(select(StrategyDeployment))
+    from app.db.models import BacktestRun
+    run = db.scalar(select(BacktestRun))
+    run.period_end = datetime.now(timezone.utc)
+    run.summary = {"split_time": (run.period_end - timedelta(weeks=50)).isoformat(), "out_of_sample": {"trades": 100}}
+    dep.created_at = datetime.now(timezone.utc) - timedelta(weeks=6)  # ~12 signals expected, none seen
+    db.commit()
+    act = health.report(db)["strategies"][0]["activity"]
+    assert act["signals"] == 0 and act["expected"] >= 10 and act["flag"] == "too_quiet"
+    assert "never loosened" in act["text"]
+    for k in range(11):  # about as often as tested: no flag
+        db.add(Decision(strategy="always", instrument="EUR_USD", bar_time=NOW + timedelta(hours=k), direction=1,
+                        outcome="rejected", reason="x", proposal={}, checks=[{"name": "Spread", "passed": False, "detail": "wide"}]))
+    db.commit()
+    act = health.report(db)["strategies"][0]["activity"]
+    assert act["flag"] is None and tuple(act["top_blockers"][0]) == ("Spread", 11)

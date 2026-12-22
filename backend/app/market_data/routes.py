@@ -23,9 +23,16 @@ def _provider_http_error(e: ProviderError) -> HTTPException:
 
 
 @router.get("/instruments")
-def instruments(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def instruments(all: bool = False, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """The user's own list, or (all=true) every instrument with prices: for Lab tests and watching, which are not
+    permission to trade."""
     from app.market_data.watch import enabled
-    return {"instruments": [{"instrument": i, "name": display_name(i)} for i in enabled(db)],
+    if all:
+        from app.trading.watch import watched
+        names = watched(db)
+    else:
+        names = enabled(db)
+    return {"instruments": [{"instrument": i, "name": display_name(i)} for i in names],
             "timeframes": list(TIMEFRAMES)}
 
 

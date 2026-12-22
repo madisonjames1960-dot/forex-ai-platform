@@ -11,6 +11,7 @@ from app.trading.cycle import run_cycle
 from tests import conftest
 from tests.test_brokers import ANN_ACCOUNT, ANN_TOKEN, PW, connect, oanda_accounts, user  # noqa: F401
 from tests.test_trading import NOW, PROVEN_SUMMARY, allow_unknown_calendar, fake, promising_run  # noqa: F401
+from tests.conftest import automatic
 
 LIVE_ACCOUNT = "001-001-1111111-001"
 
@@ -90,6 +91,7 @@ def test_live_trades_then_switch_off_keeps_managing(client, auth, fake, oanda_ac
     assert client.post("/api/trading/deployments", headers=ann, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
     allow_unknown_calendar(client, ann)
     client.post("/api/system/mode", headers=ann, json={"mode": "paper"})
+    automatic(client, ann)  # the owner's own switch: trades go out without a tap
     assert client.post("/api/system/new-trades", headers=ann, json={"on": True}).status_code == 200
     # Phase G: without a demo record, real money is refused by the risk engine (nothing reaches the broker)
     db = next(get_db())

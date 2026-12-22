@@ -26,7 +26,7 @@ import pandas as pd
 
 from app.analysis.indicators import atr
 from app.analysis.structure import find_swings
-from app.strategies.base import Signal, Strategy
+from app.strategies.base import Cond, Signal, Strategy
 
 NY = "America/New_York"
 WINDOWS = ((2, 5), (7, 10))  # New York hours: London open, New York open
@@ -146,6 +146,8 @@ def _side(df: pd.DataFrame, ny: pd.DatetimeIndex, p: dict, spread: np.ndarray, b
     entry, stop, target, invalid = (np.full(n_bars, np.nan) for _ in range(4))
     act_from, expires = np.full(n_bars, -1), np.full(n_bars, -1)
     reason = np.empty(n_bars, dtype=object)
+    last_sweep = np.full(n_bars, -1)      # explanation only: bar of the newest sweep seen so far
+    sweep_name = np.empty(n_bars, dtype=object)
 
     used: set = set()          # pools already swept or broken
     breaches: dict = {}        # pool key -> (first breach bar, level, name)
@@ -201,6 +203,10 @@ def _side(df: pd.DataFrame, ny: pd.DatetimeIndex, p: dict, spread: np.ndarray, b
             elif i - b + 1 >= K:  # no close back above within K candles: breakout, pool deleted
                 used.add(key)
                 del breaches[key]
+        if sweeps:
+            last_sweep[i], sweep_name[i] = sweeps[-1]["bar"], sweeps[-1]["name"]
+        elif i > 0:
+            last_sweep[i], sweep_name[i] = last_sweep[i - 1], sweep_name[i - 1]
 
         # structure shift after a sweep, then the POI
         sweeps = [sw for sw in sweeps if i - sw["bar"] <= M]
@@ -265,7 +271,8 @@ def _side(df: pd.DataFrame, ny: pd.DatetimeIndex, p: dict, spread: np.ndarray, b
             reason[i] = (f"{sw['name'].capitalize()} swept, structure shifted up, buy limit at the {kind} "
                          f"(4-hour bias bullish)")
     return {"dir": sig_dir, "entry": entry, "stop": stop, "target": target, "invalid": invalid,
-            "from": act_from, "exp": expires, "reason": reason, "bias": bias}
+            "from": act_from, "exp": expires, "reason": reason, "bias": bias,
+            "last_sweep": last_sweep, "sweep_name": sweep_name}
 
 
 class SLP(Strategy):
@@ -306,6 +313,30 @@ class SLP(Strategy):
         return Signal(d, f * float(x["stop"][i]), f * float(x["target"][i]), reason,
                       entry=f * float(x["entry"][i]), active_from=int(x["from"][i]), expires=int(x["exp"][i]),
                       invalid_close=f * float(x["invalid"][i]))
+
+    def conditions(self, i, a, p):
+        M = int(p["mss_m"])
+        out = {}
+        for side, x, other in (("buy", a["buy"], a["sell"]), ("sell", a["sell"], a["buy"])):
+            up = side == "buy"
+            ls = int(x["last_sweep"][i])
+            fresh = ls >= 0 and i - ls <= M
+            name = str(x["sweep_name"][i] or "liquidity")
+            if not up:
+                name = name.replace("lows", "highs").replace("low", "high")
+            out[side] = [
+                Cond(f"4-hour bias {'bullish' if up else 'bearish'}", bool(x["bias"][i] == 1)),
+                Cond(f"{'Sell' if up else 'Buy'}-side liquidity swept in the last {M} candles", bool(fresh),
+                     f"{name} swept {i - ls} candles ago" if fresh else "no recent sweep"),
+                Cond("Structure shift with displacement, untouched zone in the "
+                     f"{'discount' if up else 'premium'} half and a target at least {p['rr']}R away",
+                     bool(x["dir"][i] and not other["dir"][i]),
+                     "the limit order waits at the zone; it fills only in the London or New York open (02:00-05:00, 07:00-10:00 New York time)"),
+            ]
+        return out
+
+    def invalidation(self, side, i, a, p):
+        return f"Cancelled if the 4-hour bias stops being {'bullish' if side == 1 else 'bearish'} or a candle closes beyond the zone."
 
     def order_window(self, t):
         """Live trading: when an order made at `t` (UTC, a candle's close) may fill: (from, until) in UTC. Inside a

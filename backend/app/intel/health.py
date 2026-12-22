@@ -12,6 +12,9 @@ recommends; switching a strategy off stays the user's choice on the Trading page
 - Losing streak: if the current run of losses would happen less than 1 time in 50 at the Lab test's win rate,
   at least "watch"; less than 1 in 200, "needs review".
 - 30 or more trades and losing money overall (average R below 0 and profit factor below 1): "needs review".
+- Activity: signals and rejections since the strategy was switched on, against how often its Lab test fired on the
+  same pair. Firing far less than tested (chance below 1 in 100 if it worked as tested) is flagged as too
+  restrictive or malfunctioning. It is only reported: entry rules are never relaxed without a new Lab test.
 """
 import math
 
@@ -143,6 +146,53 @@ def by_condition(trades: list[dict]) -> list[dict]:
     return out
 
 
+def _poisson_cdf(k: int, lam: float) -> float:
+    term = total = math.exp(-lam)
+    for i in range(1, k + 1):
+        term *= lam / i
+        total += term
+    return min(1.0, total)
+
+
+def activity(db: Session, dep, run, now) -> dict:
+    """Signals seen since switched on, what happened to them, and how that compares with the Lab test."""
+    from datetime import datetime as _dt
+    since = dep.created_at
+    rows = db.scalars(select(Decision).where(Decision.strategy == dep.strategy, Decision.instrument == dep.instrument,
+                                             Decision.created_at >= since)).all() if since else []
+    outcomes: dict[str, int] = {}
+    blockers: dict[str, int] = {}
+    for d in rows:
+        outcomes[d.outcome] = outcomes.get(d.outcome, 0) + 1
+        for c in d.checks or []:
+            if not c.get("passed"):
+                blockers[c["name"]] = blockers.get(c["name"], 0) + 1
+    weeks = max((now - since).total_seconds() / 604800, 0.0) if since else 0.0
+    out = {"since": since.isoformat() if since else None, "weeks": round(weeks, 1), "signals": len(rows),
+           "outcomes": outcomes, "top_blockers": sorted(blockers.items(), key=lambda kv: -kv[1])[:3],
+           "expected": None, "flag": None, "text": ""}
+    oos = ((run.summary or {}).get("out_of_sample") or {}) if run else {}
+    split = (run.summary or {}).get("split_time") if run else None
+    if run and split and oos.get("trades"):
+        lab_weeks = (run.period_end - _dt.fromisoformat(split)).total_seconds() / 604800
+        if lab_weeks > 0:
+            per_week = oos["trades"] / lab_weeks
+            exp = per_week * weeks
+            out["expected"] = round(exp, 1)
+            out["lab_per_week"] = round(per_week, 2)
+            if exp >= 3 and _poisson_cdf(len(rows), exp) < 0.01:
+                out["flag"] = "too_quiet"
+                out["text"] = (f"{len(rows)} signals in {weeks:.1f} weeks, but its Lab test fired about {per_week:.1f} times "
+                               f"a week on this pair (about {exp:.0f} expected). Something may be too strict or broken; "
+                               "check its data and rules. Rules are never loosened without a new Lab test.")
+            else:
+                out["text"] = (f"{len(rows)} signals in {weeks:.1f} weeks; its Lab test fired about {per_week:.1f} a week "
+                               f"(about {exp:.1f} expected so far). Normal for now.")
+    if not out["text"]:
+        out["text"] = f"{len(rows)} signals in {weeks:.1f} weeks. No Lab test on this pair to compare with."
+    return out
+
+
 def report(db: Session) -> dict:
     """Every strategy/pair the user has run, per source, with its Lab test next to it."""
     from app.strategies import registry
@@ -161,17 +211,23 @@ def report(db: Session) -> dict:
         if d.enabled and not any(k[0] == s and k[1] == i for k in groups):
             groups[(s, i, "paper")] = []
     names = registry.names(db)
+    latest: dict = {}
+    for r in db.scalars(select(BacktestRun).order_by(BacktestRun.id.desc())).all():
+        latest.setdefault((r.strategy, r.instrument), r)
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
     rows = []
     for (strategy, inst, src), trades in groups.items():
         dep = deps.get((strategy, inst))
         run = db.get(BacktestRun, dep.backtest_run_id) if dep and dep.backtest_run_id else None
         tested = tested_odds(run)
         j = judge(trades, tested)
+        act = activity(db, dep, run or latest.get((strategy, inst)), now) if dep and dep.enabled else None
         rows.append({"strategy": strategy, "strategy_name": names.get(strategy, strategy), "instrument": inst,
                      "pair": pair(inst), "source": src, "source_text": SOURCES[src],
                      "running": bool(dep and dep.enabled), "deployment_id": dep.id if dep else None,
                      **j, "lab": tested and {**tested, "source_text": SOURCES["lab"]},
-                     "by_condition": by_condition(trades)})
+                     "by_condition": by_condition(trades), "activity": act})
     order = {"needs_review": 0, "watch": 1, "healthy": 2, "no_test": 3, "too_early": 4}
     rows.sort(key=lambda r: (order[r["status"]], r["strategy"], r["instrument"]))
     return {"strategies": rows,

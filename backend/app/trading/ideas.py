@@ -6,7 +6,7 @@ runs again on fresh prices: emergency stop, loss limits, spread, news, size, bro
 - An idea expires after IDEA_MINUTES, or when price has moved too far from where it was found.
 - If nothing qualifies, nothing is proposed: no trade is a normal answer.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -28,19 +28,52 @@ class IdeaError(Exception):
         self.status = status
 
 
+# "Ask me first" window started by "I want to trade": no end time any more (it only lets trading run while the
+# mode is analysis-only). Whether a trade needs the owner's tap is decided by auto_approve alone.
+ALWAYS = datetime(9999, 12, 31, tzinfo=timezone.utc)
+
+
+def trading_on(s, now: datetime) -> bool:
+    """New trades may be looked for: paper mode with new trades on, or an open "I want to trade" window."""
+    window = s.ask_until is not None and now < s.ask_until
+    return (s.mode == "paper" and s.new_trades_enabled) or window
+
+
 def asking(db: Session, now: datetime) -> bool:
+    """True = every trade found becomes an idea that waits for the owner's Approve (never an order by itself).
+    This is the default, around the clock, paper included. Only the owner's own switch (auto_approve) ends it for
+    paper trading; a "find me a trade" window always asks."""
     s = st.system_state(db)
-    return s.ask_until is not None and now < s.ask_until
+    window = s.ask_until is not None and now < s.ask_until
+    return window or (trading_on(s, now) and not s.auto_approve)
+
+
+def approval_required(db: Session) -> bool:
+    return not st.system_state(db).auto_approve
+
+
+def always(s) -> bool:
+    return not s.auto_approve
 
 
 def start_window(db: Session, now: datetime, actor: str) -> datetime:
-    """Ask before every trade until the end of this trading day (17:00 New York)."""
+    """"I want to trade": look for trades (each waits for the owner's tap unless they switched automatic trading on)."""
     s = st.system_state(db)
-    until = st.day_start(now) + timedelta(days=1)
-    s.ask_until = until
+    s.ask_until = ALWAYS
     db.commit()
-    audit(db, actor, "trading.ask_first", on=True, until=until.isoformat())
-    return until
+    audit(db, actor, "trading.ask_first", on=True, until="until switched off")
+    return ALWAYS
+
+
+def set_automatic(db: Session, on: bool, actor: str, now: datetime) -> None:
+    """The owner's own switch. On: trades the bot finds go out without a tap (risk checks still apply).
+    Off: every trade waits for Approve again. Pending ideas are kept either way."""
+    s = st.system_state(db)
+    s.auto_approve, s.auto_approve_at = on, (now if on else None)
+    if on:
+        s.ask_until = None  # a "find me a trade" window would keep asking; automatic applies to paper trading
+    db.commit()
+    audit(db, actor, "trading.automatic", on=on)
 
 
 def stop_window(db: Session, actor: str) -> None:
@@ -65,7 +98,8 @@ def create(db: Session, dep: StrategyDeployment, sig, result, proposal: dict, ba
                      direction=sig.direction, units=int(result.units), entry_ref=result.entry, stop=sig.stop,
                      target=sig.target, risk_usd=round(float(result.risk_usd), 2), max_hours=sig.max_bars,
                      reason=sig.reason or "", bar_time=bar_time, broker=s.broker, broker_account_id=s.broker_account_id,
-                     proposal=_jsonable(proposal), status="pending", created_at=now,
+                     proposal=_jsonable(proposal | {"risk_pct": float(st.risk_settings(db).risk_per_trade_pct)}),
+                     status="pending", created_at=now,
                      expires_at=now + timedelta(minutes=IDEA_MINUTES))
     db.add(idea)
     try:
@@ -102,6 +136,7 @@ def as_dict(i: TradeIdea, quotes: dict | None = None) -> dict:
             "side": "Buy" if i.direction == 1 else "Sell", "direction": i.direction, "strategy": i.strategy,
             "entry": round(entry, dp), "stop": round(stop, dp), "target": None if i.target is None else round(float(i.target), dp),
             "units": i.units, "lots": lots(i.instrument, i.units), "risk_usd": float(i.risk_usd), "reason": i.reason,
+            "risk_pct": (i.proposal or {}).get("risk_pct"), "limit_entry": bool((i.proposal or {}).get("limit")),
             "odds": odds_text((i.proposal or {}).get("tested")), "plan": (i.proposal or {}).get("plan"), "broker": i.broker,
             "real_money": i.broker.endswith("_live"), "signals": i.broker == "signals",
             "price_now": None if now_px is None else round(float(now_px), dp),

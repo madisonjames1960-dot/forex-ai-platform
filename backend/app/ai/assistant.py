@@ -463,8 +463,12 @@ def trade_reply(res: dict) -> str:
     until = res.get("asking_until")
     if until:
         t = datetime.fromisoformat(until)
-        lines.append(f"I'll keep looking until the trading day ends ({t:%H:%M} UTC) and send you an alert with Approve "
-                     "or Reject when one fits. Automatic trades are paused until then: every trade waits for your tap.")
+        if t.year >= 9999:
+            lines.append("I'll keep looking and send you an alert with Approve or Reject when one fits. Every trade waits "
+                         "for your tap until you switch automatic trading on yourself.")
+        else:
+            lines.append(f"I'll keep looking until {t:%H:%M} UTC and send you an alert with Approve or Reject when one "
+                         "fits. Every trade waits for your tap until then.")
     return "\n".join(lines)
 
 

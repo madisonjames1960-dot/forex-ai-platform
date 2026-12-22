@@ -6,6 +6,7 @@ import pytest
 from app.core import email as mail
 from app.core.config import get_settings
 from tests import conftest
+from tests.conftest import automatic
 
 PW = "a-strong-pass-123"
 
@@ -85,6 +86,7 @@ def test_owner_can_close_signups_and_block_users(client, auth):
     client.post(f"/api/admin/users/{ann['id']}/approve", headers=auth)
     h = {"Authorization": "Bearer " + client.post("/api/auth/login", json={"email": "ann@example.com", "password": PW}).json()["access_token"]}
     assert client.post("/api/system/mode", headers=h, json={"mode": "paper"}).status_code == 200
+    automatic(client, h)  # the owner's own switch: trades go out without a tap
     r = client.post(f"/api/admin/users/{ann['id']}/active", headers=auth, json={"active": False})
     assert r.status_code == 200 and r.json()["active"] is False
     assert client.get("/api/auth/me", headers=h).status_code == 401  # signed out at once

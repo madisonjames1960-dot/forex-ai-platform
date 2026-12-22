@@ -65,7 +65,7 @@ def clean_db(request):
     engine = get_engine()
     Base.metadata.create_all(engine)
     with engine.begin() as c:
-        c.execute(text("TRUNCATE users, login_attempts, audit_logs, system_state, candles, data_quality_events, economic_events, api_usage, scan_results, jobs, backtest_runs, risk_settings, paper_account, strategy_deployments, positions, decisions, equity_snapshots, ai_usage, chat_messages, research_reports, push_subscriptions, notification_settings, notification_log, custom_strategies, auth_tokens, platform_settings, broker_accounts, briefings, broker_instruments RESTART IDENTITY CASCADE"))
+        c.execute(text("TRUNCATE users, login_attempts, audit_logs, system_state, candles, data_quality_events, economic_events, api_usage, scan_results, jobs, backtest_runs, risk_settings, paper_account, strategy_deployments, positions, decisions, equity_snapshots, ai_usage, chat_messages, research_reports, push_subscriptions, notification_settings, notification_log, custom_strategies, auth_tokens, platform_settings, broker_accounts, briefings, broker_instruments, leases, opportunities RESTART IDENTITY CASCADE"))
     service.set_adapter(None)
     service.clear_quote_cache()
     from app.market_data import routes as mroutes
@@ -102,3 +102,17 @@ def _fresh_exness_memory():
     exness_broker._SHARED.clear()
     yield
     exness_broker._SHARED.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_auto_watchlist(monkeypatch, request):
+    """The 15-minute watchlist scan is tested in test_watchlist.py; elsewhere it would only slow every cycle."""
+    from app.trading import watch
+    monkeypatch.setattr(watch, "AUTO", request.module.__name__.endswith("test_watchlist"))
+
+
+def automatic(client, headers):
+    """The owner switches automatic trading on (default off: every trade waits for Approve). For tests of placing,
+    filling and managing trades; the approval rule itself is tested in test_approval.py."""
+    r = client.post("/api/trading/automatic", headers=headers, json={"on": True, "confirm": "I want automatic trades"})
+    assert r.status_code == 200, r.text

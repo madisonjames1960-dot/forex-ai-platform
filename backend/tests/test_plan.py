@@ -15,6 +15,7 @@ from tests import conftest
 from tests.test_brokers import ANN_ACCOUNT, ANN_TOKEN, PW, connect, oanda_accounts, user  # noqa: F401
 from tests.test_live import LIVE_ACCOUNT, _live_account, live_switch, starter_limits  # noqa: F401
 from tests.test_trading import NOW, PROVEN_SUMMARY, allow_unknown_calendar, db, fake, promising_run, start_paper  # noqa: F401
+from tests.conftest import automatic
 
 THIN = {"out_of_sample": {"trades": 31, "win_rate": 48.0, "expectancy_r": 0.12, "profit_factor": 1.25,
                           "avg_win_r": 1.6, "avg_loss_r": -1.0}}
@@ -91,6 +92,7 @@ def test_real_money_needs_a_proven_edge(client, auth, fake, oanda_accounts, live
     assert client.post("/api/trading/deployments", headers=ann, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
     allow_unknown_calendar(client, ann)
     client.post("/api/system/mode", headers=ann, json={"mode": "paper"})
+    automatic(client, ann)  # the owner's own switch: trades go out without a tap
     client.post("/api/system/new-trades", headers=ann, json={"on": True})
     import app.trading.state as st_mod
     monkeypatch.setattr(st_mod, "demo_record", lambda *a, **k: (True, "Demo record: 25 trades, +0.30R per trade."))

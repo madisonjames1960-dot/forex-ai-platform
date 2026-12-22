@@ -233,8 +233,9 @@ def _bar_dict(t, o, h, l, c, v, complete) -> dict:
     return {"time": int(t.timestamp()), "open": o, "high": h, "low": l, "close": c, "volume": v, "complete": complete}
 
 
-def get_candles(db: Session, instrument: str, granularity: str, count: int) -> dict:
-    """Fetch fresh candles. If the provider fails, fall back to stored candles and say so clearly."""
+def get_candles(db: Session, instrument: str, granularity: str, count: int, store_last: int | None = None) -> dict:
+    """Fetch fresh candles. If the provider fails, fall back to stored candles and say so clearly.
+    store_last: save only the newest N candles (callers that fetch the same long history every minute)."""
     from app.market_data.base import ProviderError
 
     adapter = adapter_for(db, instrument)  # raises if not configured - we never serve data without a provider set up
@@ -267,7 +268,7 @@ def get_candles(db: Session, instrument: str, granularity: str, count: int) -> d
     if report.bad_bars_removed:
         db.add(DataQualityEvent(instrument=instrument, granularity=granularity, kind="bad_ohlc",
                                 detail=f"{report.bad_bars_removed} bars removed"))
-    _store(db, instrument, granularity, clean, getattr(adapter, "name", "broker")[:20])
+    _store(db, instrument, granularity, clean[-store_last:] if store_last else clean, getattr(adapter, "name", "broker")[:20])
     return {"instrument": instrument, "granularity": granularity, "source": getattr(adapter, "name", "broker"), "live": True,
             "warning": None, "candles": [_bar_dict(b.time, b.open, b.high, b.low, b.close, b.volume, b.complete)
                                          for b in clean],

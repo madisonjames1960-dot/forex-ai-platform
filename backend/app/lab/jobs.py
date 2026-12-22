@@ -29,6 +29,7 @@ def backtest(ctx):
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=365 * float(p["years"]))
     costs = Costs(slippage_pips=float(p["slippage_pips"]), commission_per_100k=float(p["commission_per_100k"]),
+                  commission_per_lot=float(p.get("commission_per_lot", 0.0)),
                   spread_multiplier=float(p.get("spread_multiplier", 1.0)))
     acct = AccountSettings(risk_pct=float(p["risk_pct"]))
     pairs, strategies = p["instruments"], p["strategies"]

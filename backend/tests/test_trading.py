@@ -12,6 +12,7 @@ from app.strategies.base import Signal, Strategy
 from app.strategies.library import STRATEGIES
 from app.trading import state as st
 from app.trading.cycle import run_cycle
+from tests.conftest import automatic
 
 NOW = datetime(2026, 12, 16, 14, 0, tzinfo=timezone.utc)  # Wednesday: London + New York open
 LAST_H1 = NOW.replace(minute=0) - timedelta(hours=1)
@@ -88,6 +89,7 @@ def start_paper(client, auth, db, summary=None):
     assert client.post("/api/trading/deployments", headers=auth, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
     allow_unknown_calendar(client, auth)
     assert client.post("/api/system/mode", headers=auth, json={"mode": "paper"}).json()["new_trades_enabled"] is True
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
 
 
 def test_deploy_requires_promising_verdict(client, auth, db, fake):

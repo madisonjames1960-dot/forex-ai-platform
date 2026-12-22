@@ -1,7 +1,7 @@
 "use client";
 import { AreaSeries, ColorType, createChart, UTCTimestamp } from "lightweight-charts";
 import { useEffect, useRef } from "react";
-import { Job, Verdict } from "@/lib/api";
+import { Job, LabDiagnosis, LabDiagnosisRow, Verdict } from "@/lib/api";
 import { Badge } from "./ui";
 
 export const VERDICT: Record<Verdict, { label: string; tone: "up" | "warn" | "down" | "muted"; text: string }> = {
@@ -64,4 +64,48 @@ export function EquityChart({ points, split }: { points: { time: number; value: 
     return () => c.remove();
   }, [points, split]);
   return <div ref={box} className="h-[260px] w-full" />;
+}
+
+
+const CAUSE_TONE: Record<string, "up" | "warn" | "down" | "muted"> = {
+  passed: "up", sample: "muted", logic: "down", costs: "warn", overfit: "warn", conditions: "warn", unclear: "muted" };
+
+/** Why one test passed or failed, with the numbers behind it. Win rate alone never decides anything. */
+export function DiagnosisCard({ d }: { d?: Pick<LabDiagnosisRow, "main" | "main_text" | "causes" | "numbers"> }) {
+  if (!d) return null;
+  const n = d.numbers;
+  const r = (x: number | null) => (x == null ? "–" : `${x >= 0 ? "+" : ""}${x.toFixed(2)}R`);
+  return (
+    <div className="space-y-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2"><span className="text-muted">Main reason:</span><Badge tone={CAUSE_TONE[d.main] ?? "muted"}>{d.main_text}</Badge></div>
+      {d.causes.length > 0 && <ul className="list-disc space-y-1 pl-5">{d.causes.map((c) => <li key={c.cause}>{c.evidence}</li>)}</ul>}
+      <p className="num text-xs text-muted">Unseen data: {n.oos_trades} trades · expectancy {r(n.oos_expectancy_r)} after costs
+        ({r(n.oos_gross_expectancy_r)} before; costs about {n.oos_cost_r_per_trade == null ? "–" : n.oos_cost_r_per_trade.toFixed(2)}R a trade)
+        · profit factor {n.oos_profit_factor ?? "–"} · max drawdown {n.oos_max_drawdown_pct ?? "–"}% · win rate {n.oos_win_rate ?? "–"}%
+        · avg win {r(n.oos_avg_win_r)} / avg loss {r(n.oos_avg_loss_r)} · walk-forward {r(n.walk_forward_expectancy_r)}
+        · with higher costs {r(n.stressed_expectancy_r)}. Tuning data: {r(n.is_expectancy_r)}.</p>
+      <p className="text-xs text-muted">A strategy only counts as good from expectancy and profit factor on unseen data after costs, never from win rate.</p>
+    </div>);
+}
+
+/** All the latest tests together: which cause sinks how many, and per test. */
+export function LabDiagnosisPanel({ d }: { d: LabDiagnosis }) {
+  const order = ["sample", "logic", "costs", "overfit", "conditions", "unclear", "passed"];
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="space-y-1">{d.conclusion.map((l) => <p key={l}>{l}</p>)}</div>
+      <table className="w-full text-xs">
+        <thead><tr className="text-left text-muted"><th className="py-1">Test</th><th>Main reason</th><th className="text-right">Unseen exp.</th><th className="text-right">Before costs</th><th className="text-right">Trades</th></tr></thead>
+        <tbody>
+          {[...d.runs].sort((a, b) => order.indexOf(a.main) - order.indexOf(b.main) || a.strategy.localeCompare(b.strategy)).map((x) => (
+            <tr key={x.run_id} className="border-t border-line/60">
+              <td className="py-1"><a className="underline" href={`/lab/runs/${x.run_id}`}>{x.strategy_name} · {x.instrument.replace("_", "/")}</a></td>
+              <td><Badge tone={CAUSE_TONE[x.main] ?? "muted"}>{x.main_text}</Badge></td>
+              <td className="num text-right">{x.numbers.oos_expectancy_r ?? "–"}</td>
+              <td className="num text-right">{x.numbers.oos_gross_expectancy_r ?? "–"}</td>
+              <td className="num text-right">{x.numbers.oos_trades}</td>
+            </tr>))}
+        </tbody>
+      </table>
+    </div>);
 }

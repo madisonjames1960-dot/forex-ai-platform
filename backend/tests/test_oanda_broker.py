@@ -13,6 +13,7 @@ from app.execution.oanda_broker import BrokerError, OandaBroker
 from app.trading import state as st
 from app.trading.cycle import run_cycle
 from tests.test_trading import NOW, db, fake, promising_run, allow_unknown_calendar  # noqa: F401
+from tests.conftest import automatic
 
 
 def fmt(t):
@@ -120,6 +121,7 @@ def start_oanda(client, auth, db):
     r = client.post("/api/system/broker", headers=auth, json={"broker": "oanda_practice"})
     assert r.status_code == 200, r.text
     client.post("/api/system/mode", headers=auth, json={"mode": "paper"})
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
     assert client.post("/api/system/new-trades", headers=auth, json={"on": True}).status_code == 200
 
 

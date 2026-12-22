@@ -15,6 +15,7 @@ from tests.test_brokers import ANN_ACCOUNT, ANN_TOKEN, PW, connect, oanda_accoun
 from tests.test_live import LIVE_ACCOUNT, _live_account, live_switch, starter_limits  # noqa: F401
 from tests.test_plan import THIN
 from tests.test_trading import NOW, allow_unknown_calendar, db, fake, promising_run  # noqa: F401
+from tests.conftest import automatic
 
 
 def _closed(db, broker, r, pnl, days_ago=1, strategy="always", inst="EUR_USD", n=[0]):
@@ -77,6 +78,7 @@ def test_status_banner(client, auth):
     b = client.get("/api/system/status", headers=auth).json()["account"]
     assert b["source"] == "analysis" and "no trades" in b["text"] and b["real"] is False
     client.post("/api/system/mode", headers=auth, json={"mode": "paper"})
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
     b = client.get("/api/system/status", headers=auth).json()["account"]
     assert b["source"] == "paper" and "pretend money" in b["text"]
 
@@ -105,6 +107,7 @@ def test_real_money_before_proof_is_your_choice(client, auth, fake, oanda_accoun
     assert client.post("/api/trading/deployments", headers=ann, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
     allow_unknown_calendar(client, ann)
     client.post("/api/system/mode", headers=ann, json={"mode": "paper"})
+    automatic(client, ann)  # the owner's own switch: trades go out without a tap
     client.post("/api/system/new-trades", headers=ann, json={"on": True})
     import app.trading.state as st_mod
     monkeypatch.setattr(st_mod, "demo_record", lambda *a, **k: (True, "Demo record: 25 trades, +0.30R per trade."))

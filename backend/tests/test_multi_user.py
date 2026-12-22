@@ -11,6 +11,7 @@ from app.trading import state as st
 from tests import conftest
 from tests.conftest import make_user
 from tests.test_trading import fake  # noqa: F401
+from tests.conftest import automatic
 
 PW = "a-strong-pass-123"
 
@@ -148,6 +149,7 @@ def test_cron_runs_each_active_user_separately(client, two, monkeypatch, fake):
     (oid, oh), (bid, bh) = two["owner"], two["bob"]
     for h in (oh, bh):
         assert client.post("/api/system/mode", headers=h, json={"mode": "paper"}).status_code == 200
+        automatic(client, h)  # the owner's own switch: trades go out without a tap
     body = client.post("/api/cron/tick", headers={"Authorization": "Bearer s3cret-value"}).json()
     assert body["users"] == 2 and set(body["cycles"]) == {str(oid), str(bid)}
     db = session()

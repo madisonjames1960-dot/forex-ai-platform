@@ -11,6 +11,7 @@ from app.trading import state as st
 from app.trading.cycle import run_cycle
 from tests.test_capital_broker import cap, connect  # noqa: F401
 from tests.test_trading import NOW, allow_unknown_calendar, db, fake, promising_run  # noqa: F401
+from tests.conftest import automatic
 
 
 def start_signals(client, auth, db, balance=1000):
@@ -22,6 +23,7 @@ def start_signals(client, auth, db, balance=1000):
     assert client.put("/api/signals/balance", headers=auth, json={"balance": balance}).json() == {"balance": balance}
     assert client.post("/api/system/broker", headers=auth, json={"broker": "signals"}).status_code == 200
     client.post("/api/system/mode", headers=auth, json={"mode": "paper"})
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
     assert client.post("/api/system/new-trades", headers=auth, json={"on": True}).status_code == 200
 
 

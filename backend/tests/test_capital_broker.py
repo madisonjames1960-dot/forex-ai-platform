@@ -16,6 +16,7 @@ from app.execution import capital_broker as cb
 from app.trading import state as st
 from app.trading.cycle import run_cycle
 from tests.test_trading import NOW, allow_unknown_calendar, db, fake, promising_run  # noqa: F401
+from tests.conftest import automatic
 
 EMAIL, KEY, KEY_PASS = "trader@example.com", "AbCdEf1234567890", "Key-Pass-555"
 
@@ -188,6 +189,7 @@ def start(client, auth, db):
     r2 = client.post("/api/system/broker", headers=auth, json={"broker": "capital_practice", "account": r.json()["id"]})
     assert r2.status_code == 200, r2.text
     client.post("/api/system/mode", headers=auth, json={"mode": "paper"})
+    automatic(client, auth)  # the owner's own switch: trades go out without a tap
     assert client.post("/api/system/new-trades", headers=auth, json={"on": True}).status_code == 200
     return r.json()
 

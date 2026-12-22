@@ -387,6 +387,29 @@ def risk_check(db: Session, broker, instrument: str, strategy: str, direction: i
     return evaluate(prop, quote, acct_state, lim, ctl, mkt, spec_for(db, instrument)), ev, acct_state, q
 
 
+def _watch_record(db, strat, dep, df, arrays, now):
+    """Keep this strategy's watchlist row current with what it saw on this candle (explanation only)."""
+    from app.trading import watch
+    try:
+        res = strat.assess(len(df) - 1, arrays, dep.params)
+        watch.record(db, strat, dep.params, dep.instrument, df, now, assessed=res)
+        db.commit()
+        return res
+    except Exception:
+        db.rollback()
+        log.exception("watchlist record failed for %s %s", dep.strategy, dep.instrument)
+        return None
+
+
+def _watch_note(db, strat, instrument, now, note):
+    from app.trading import watch
+    try:
+        watch.no_data(db, strat, instrument, now, note)
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def process_deployments(db: Session, broker, quotes: dict, now: datetime, summary=None,
                         broker_ok: bool = True, broker_note: str = "", on_demand: bool = False,
                         report: list | None = None) -> list[str]:
@@ -400,6 +423,9 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
     asking = ideas_mod.asking(db, now)
     if system.mode != "paper" and not asking:
         return notes
+    # Manual approval, 24/7 (paper included): unless the owner switched automatic trading on, every trade found
+    # becomes an idea for Approve/Reject. No timer, strategy or scheduler changes this.
+    needs_tap = asking or not system.auto_approve
     for dep in db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all():
         pair = dep.instrument.replace("_", "/")
         strat = registry.get(db, dep.strategy)
@@ -408,25 +434,29 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
             report.append({"pair": pair, "strategy": dep.strategy, "result": "Its strategy changed, so it needs a new Lab test."})
             continue
         try:
-            res = market.get_candles(db, dep.instrument, strat.timeframe, min(max(300, strat.warmup + 100), 5000))
+            res = market.get_candles(db, dep.instrument, strat.timeframe, min(max(300, strat.warmup + 100), 5000),
+                                     store_last=50)
         except ProviderError as e:
             notes.append(f"{dep.instrument}: {e}")
             report.append({"pair": pair, "strategy": dep.strategy, "result": f"No prices right now: {e}"})
             continue
         if not res["live"]:
             notes.append(f"{dep.instrument}: candles not live; no new signals.")
-            report.append({"pair": pair, "strategy": dep.strategy, "result": "No live prices right now."})
+            msg = "Market data is not live (only stored candles), so trading is off for it until live prices return."
+            report.append({"pair": pair, "strategy": dep.strategy, "result": msg})
+            _watch_note(db, strat, dep.instrument, now, msg)
             continue
         df = bars_to_frame(res["candles"])
         df = df[df["complete"]]
         if len(df) < strat.warmup + 1:
             notes.append(f"{dep.instrument}: not enough candles.")
             report.append({"pair": pair, "strategy": dep.strategy, "result": "Not enough price history yet."})
+            _watch_note(db, strat, dep.instrument, now, "Not enough price history yet.")
             continue
         bar_time = df.index[-1].to_pydatetime()
         if on_demand:
-            if now - bar_time > timedelta(hours=2):  # market closed or prices behind: an old hour is no setup today
-                report.append({"pair": pair, "strategy": dep.strategy, "result": "No fresh hourly candle (market may be closed)."})
+            if now - bar_time > timedelta(hours=2):  # market closed or prices behind: an old candle is no setup today
+                report.append({"pair": pair, "strategy": dep.strategy, "result": "No fresh candle (market may be closed)."})
                 continue
             old = ideas_mod.existing(db, dep.id, bar_time)
             if old is not None:
@@ -440,8 +470,10 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
             db.commit()
         arrays = strat.prepare(df, dep.params)
         sig = strat.signal(len(df) - 1, arrays, dep.params)
+        assessed = _watch_record(db, strat, dep, df, arrays, now)
         if sig is None:
-            report.append({"pair": pair, "strategy": dep.strategy, "result": "No setup this hour."})
+            report.append({"pair": pair, "strategy": dep.strategy,
+                           "result": assessed["summary"] if assessed else "No setup on the latest candle."})
             continue
         if on_demand and db.scalar(select(Decision.id).where(Decision.strategy == dep.strategy, Decision.instrument == dep.instrument,
                                                              Decision.bar_time == bar_time, Decision.outcome == "approved").limit(1)):
@@ -503,7 +535,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                         result.checks, None, ai_dec, ai_rec)
                 report.append({"pair": pair, "strategy": dep.strategy, "result": f"Found a setup, but the AI review said no ({label})."})
                 continue
-        if sig.entry is not None and not asking:  # limit order (SLP): waits for its window, then goes to the broker
+        if sig.entry is not None and not needs_tap:  # limit order (SLP): waits for its window, then goes to the broker
             from app.trading import limits
             po = limits.create(db, broker, dep, strat, sig, result, proposal, bar_time, now)
             report.append({"pair": pair, "strategy": dep.strategy,
@@ -511,7 +543,8 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                                       else " Waits for its trading window." if po.status == "waiting" else f" {po.end_reason}"))
                            if po else "Already has a limit order for this candle."})
             continue
-        if asking:  # "Ask me first": nothing is sent; the user taps Approve or Reject
+        db.refresh(system)  # read the owner's switch again right before anything could be sent
+        if needs_tap or not system.auto_approve:  # nothing is sent; the owner taps Approve or Reject
             note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
             idea = ideas_mod.create(db, dep, sig, result, proposal, bar_time, now)
             if idea is not None:
@@ -608,6 +641,14 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         finally:
             if hasattr(broker, "close_session"):
                 broker.close_session()
+    try:  # the watchlist: every strategy on every watched instrument, about every 15 minutes (explanation only)
+        from app.trading import watch
+        if watch.AUTO:
+            watch.scan(db, broker, quotes, now, summary if broker is not None else None,
+                       ok if broker is not None else False, bnote if broker is not None else "")
+    except Exception:
+        db.rollback()
+        log.exception("watchlist scan failed")
     info = snapshot(db, quotes, now, summary=summary)
     sysrow = st.system_state(db)
     sysrow.runner_heartbeat_at = now

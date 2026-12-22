@@ -31,6 +31,8 @@ type HealthRow = {
     max_losing_streak?: number; current_losing_streak?: number };
   lab: { trades: number; win_rate: number | null; expectancy_r: number | null; profit_factor: number | null; source_text: string } | null;
   by_condition: { condition: string; trades: number; win_rate: number; avg_r: number; enough: boolean; note: string | null }[];
+  activity?: { signals: number; weeks: number; expected: number | null; flag: string | null; text: string;
+    outcomes: Record<string, number>; top_blockers: [string, number][] } | null;
 };
 type Explain = {
   headline: string; pair: string; action: string; meaning: string; price: number | null; why: string; strategy: string;
@@ -236,6 +238,12 @@ export function HealthCard() {
                 <p className="mt-1 text-sm text-ink/90">{s.summary}</p>
                 {s.reasons.length > 0 && <Bullets items={s.reasons} tone="text-ink/80" />}
                 {s.recommendation && <p className="mt-1 rounded-lg border border-warn/30 bg-warn/10 p-2 text-sm text-warn">{s.recommendation}</p>}
+                {s.activity && (
+                  <p className={`mt-1 text-xs ${s.activity.flag ? "rounded-lg border border-warn/30 bg-warn/10 p-2 text-warn" : "text-muted"}`}>
+                    Activity: {s.activity.text}
+                    {Object.keys(s.activity.outcomes).length > 0 && <> Outcomes: {Object.entries(s.activity.outcomes).map(([k, v]) => `${k.replace("_", " ")} ${v}`).join(", ")}.</>}
+                    {s.activity.top_blockers.length > 0 && <> Most common blocks: {s.activity.top_blockers.map(([k, v]) => `${k} (${v})`).join(", ")}.</>}
+                  </p>)}
                 {isOpen && (
                   <div className="mt-2 space-y-3 text-xs">
                     <div className="-mx-4 overflow-x-auto sm:mx-0">

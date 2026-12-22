@@ -196,6 +196,7 @@ def test_function_calling_loop_keeps_thought_signature(client, auth, db):
     llm.set_client(GeminiClient("k", "gemini-3.1-flash-lite", transport=httpx.MockTransport(handler)))
     st.system_state(db).mode = "paper"
     st.system_state(db).new_trades_enabled = True
+    st.system_state(db).auto_approve = True
     db.commit()
     r = client.post("/api/chat", headers=auth, json={"text": "What's my balance? Then pause new trades."}).json()["reply"]
     assert r["content"].startswith("Your balance") and r["tools_used"] == ["get_account", "pause_new_trades"]

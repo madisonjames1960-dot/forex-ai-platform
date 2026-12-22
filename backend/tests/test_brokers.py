@@ -12,6 +12,7 @@ from tests.test_oanda_broker import MockOanda
 from tests.test_trading import NOW, allow_unknown_calendar, fake, promising_run  # noqa: F401
 from app.trading.cycle import run_cycle
 from app.core.tenant import as_user
+from tests.conftest import automatic
 
 PW = "a-strong-pass-123"
 ANN_ACCOUNT = "101-004-1111111-001"
@@ -90,6 +91,7 @@ def test_each_user_trades_on_their_own_account(client, auth, fake, oanda_account
         assert client.post("/api/trading/deployments", headers=h, json={"strategy": "always", "instrument": "EUR_USD"}).status_code == 201
         allow_unknown_calendar(client, h)
         client.post("/api/system/mode", headers=h, json={"mode": "paper"})
+        automatic(client, h)  # the owner's own switch: trades go out without a tap
         assert client.post("/api/system/new-trades", headers=h, json={"on": True}).status_code == 200
     # Bob can't use Ann's account
     r = client.post("/api/system/broker", headers=bob, json={"broker": "oanda_practice", "account": aids["ann"]})

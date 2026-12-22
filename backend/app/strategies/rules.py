@@ -12,7 +12,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.analysis.indicators import adx, atr, bollinger, ema, macd, rsi, sma
-from app.strategies.base import Signal, Strategy, confirmed_swings
+from app.strategies.base import Cond, Signal, Strategy, confirmed_swings
 
 Indicator = Literal["close", "open", "high", "low", "ema", "sma", "rsi", "atr", "adx", "plus_di", "minus_di",
                     "macd", "macd_signal", "macd_hist", "bb_upper", "bb_middle", "bb_lower",
@@ -231,6 +231,31 @@ class RuleStrategy(Strategy):
             return False
         return (px <= py and x > y) if cond.op == "crosses_above" else (px >= py and x < y)
 
+    def conditions(self, i, a, p):
+        """Each written rule as a condition, plus the session and a usable stop (same checks as signal())."""
+        r = self.recipe
+        c, at = a["c"][i], a["atr"][i]
+        if not (np.isfinite(c) and np.isfinite(at) and at > 0):
+            return None
+        out = {}
+        for side, direction, conds in (("buy", 1, r.long), ("sell", -1, r.short)):
+            if not conds:
+                out[side] = []
+                continue
+            lst = []
+            if r.sessions:
+                lst.append(Cond(f"Inside session: {', '.join(r.sessions)}",
+                                any(int(a["hour"][i]) in SESSION_HOURS[x] for x in r.sessions)))
+            lst += [Cond(x.text(), self._holds(x, a, i)) for x in conds]
+            if r.stop.kind == "swing":
+                level = a["stop_sl"][i] if direction == 1 else a["stop_sh"][i]
+                lst.append(Cond("A swing level exists for the stop", bool(np.isfinite(level) and (c - level) * direction
+                                                                           + r.stop.buffer_atr * at > 0)))
+            if direction == -1 and r.long and all(self._holds(x, a, i) for x in r.long):
+                lst.append(Cond("Buy rules not also met", False))
+            out[side] = lst
+        return out
+
     def signal(self, i, a, p):
         r = self.recipe
         if r.sessions and not any(int(a["hour"][i]) in SESSION_HOURS[s] for s in r.sessions):
@@ -259,3 +284,4 @@ class RuleStrategy(Strategy):
             return Signal(direction, stop, target, f"{self.name}: {'buy' if direction == 1 else 'sell'} rules met",
                           r.max_bars)
         return None
+

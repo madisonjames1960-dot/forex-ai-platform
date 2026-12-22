@@ -185,6 +185,7 @@ export type LabTrade = { direction: number; entry_time: string; exit_time: strin
 export type RunDetail = { id: number; job_id: number; strategy: string; strategy_name: string; description: string; version: string;
   instrument: string; timeframe: string; period_start: string; period_end: string; params: Record<string, number>;
   costs: Record<string, number>; verdict: Verdict; created_at: string; label: string;
+  diagnosis?: Pick<LabDiagnosisRow, "main" | "main_text" | "causes" | "numbers">;
   summary: { verdict: Verdict; reasons: string[]; chosen_params: Record<string, number>; bars: number; split_time: string;
     in_sample: Metrics; out_of_sample: Metrics;
     walk_forward: { trades: number; expectancy_r: number | null; win_rate: number | null; efficiency: number | null;
@@ -216,7 +217,7 @@ export type TradeIdea = { id: number; status: "pending" | "approved" | "rejected
   instrument: string; side: "Buy" | "Sell"; direction: number; strategy: string; entry: number; stop: number; target: number | null;
   units: number; lots: number; risk_usd: number; reason: string; odds: string | null; broker: string; real_money: boolean;
   signals: boolean; price_now: number | null; created_at: string; expires_at: string; decided_at: string | null;
-  note: string | null; position_id: number | null; plan?: TradePlan | null };
+  note: string | null; position_id: number | null; plan?: TradePlan | null; risk_pct?: number | null; limit_entry?: boolean };
 // Phase D: one structured plan per trade, with confidence only from unseen-data (out-of-sample) Lab results.
 export type TradePlan = { verdict: "TRADE" | "PRACTICE ONLY" | "NO TRADE"; verdict_reason: string; pair: string; side: "Buy" | "Sell";
   direction: number; timeframe: string; strategy: string; strategy_name: string; entry: number | null; entry_zone: [number, number];
@@ -228,7 +229,29 @@ export type TradePlan = { verdict: "TRADE" | "PRACTICE ONLY" | "NO TRADE"; verdi
 export type TradeMemory = { how: string; regime: string | null; regime_text: string | null; sessions: string[]; event_risk: string | null;
   plan_verdict: string | null; confidence: string | null; expected_entry: number | null; fill: number; slippage_pips: number | null;
   spread_pips: number | null; planned_stop: number; planned_target: number | null; saved_at: string };
-export type TradeIdeaList = { asking: boolean; asking_until: string | null; items: TradeIdea[] };
+export type TradeIdeaList = { asking: boolean; asking_until: string | null; items: TradeIdea[];
+  approval_required: boolean; automatic: boolean; trading_on: boolean };
+// Watchlist: every strategy on every supported instrument. score = share of the strategy's entry rules met (never a win chance).
+export type WatchStage = "candidate" | "rejected" | "almost" | "developing" | "invalidated" | "none" | "no_data";
+export type WatchCheck = { approved: boolean; direction: "buy" | "sell"; entry: number; limit: boolean; stop: number; target: number | null;
+  units: number; risk_usd: number; risk_pct: number; reason: string; failed: { name: string; detail: string }[]; passed: number };
+export type WatchItem = { id: number; strategy: string; strategy_name: string; instrument: string; pair: string; timeframe: string;
+  direction: "buy" | "sell" | null; ready: boolean; score: number; met: number; total: number; summary: string;
+  conditions: { name: string; met: boolean; detail: string }[]; invalidation: string;
+  market: { label?: string; adx?: number | null; bias?: string; volatility?: string | null; support?: number | null; resistance?: number | null;
+    structure?: string | null; timeframes?: { alignment?: string; bias?: Record<string, string | null> } };
+  check: WatchCheck | null; price: number | null; data_ok: boolean; data_note: string; switched_on: boolean; lab_verdict: string | null;
+  stage: WatchStage; stage_label: string; stage_note: string; bar_time: string | null; updated_at: string };
+export type WatchList = { items: WatchItem[]; counts: Record<WatchStage, number>; stages: Record<WatchStage, string>;
+  updated_at: string | null; instruments: string[]; note: string };
+export type LabDiagnosisRow = { run_id: number; strategy: string; strategy_name: string; instrument: string; verdict: string; timeframe: string;
+  main: string; main_text: string; causes: { cause: string; evidence: string }[];
+  numbers: { oos_trades: number; oos_expectancy_r: number | null; is_expectancy_r: number | null; oos_gross_expectancy_r: number | null;
+    oos_cost_r_per_trade: number | null; oos_profit_factor: number | null; oos_win_rate: number | null; oos_avg_win_r: number | null;
+    oos_avg_loss_r: number | null; oos_max_drawdown_pct: number | null; walk_forward_expectancy_r: number | null;
+    stressed_expectancy_r: number | null; settings_profitable_share: number | null; overfitting_score: number | null } };
+export type LabDiagnosis = { total: number; counts: Record<string, number>; by_strategy: Record<string, Record<string, number>>;
+  conclusion: string[]; causes: Record<string, string>; runs: LabDiagnosisRow[] };
 export type SignalList = { on: boolean; balance: number | null; valid_minutes: number; items: SignalRow[] };
 export type Deployment = { id: number; strategy: string; strategy_name: string; version: string; instrument: string; enabled: boolean;
   ai_review: "off" | "advisory" | "veto";
