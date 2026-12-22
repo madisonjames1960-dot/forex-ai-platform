@@ -2,7 +2,7 @@
 
 An external scheduler (cron-job.org, free) calls POST /api/cron/tick every few minutes with the secret.
 Each tick: one trading cycle (manage positions, reconcile, new bars), alerts, then queued Lab jobs for the
-rest of the time slice. A Postgres advisory lock guarantees two ticks never run a cycle at the same time.
+rest of the time slice. A lease (app/db/lease.py) guarantees two ticks never run one user's cycle at the same time.
 """
 import hmac
 import logging
@@ -10,7 +10,7 @@ import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth.deps import get_current_user
@@ -20,7 +20,7 @@ from app.db.session import get_db
 
 router = APIRouter(tags=["cron"])
 log = logging.getLogger("cron")
-CYCLE_LOCK = 727_002
+CYCLE_LEASE = 280  # a user's cycle holds its lease at most this long (the function limit is 300 s)
 TICK_BUDGET = 240  # seconds of work per tick (the function limit is 300)
 
 
@@ -67,11 +67,13 @@ def run_user_cycle(user_id: int, started_at: datetime) -> dict:
     """One user's cycle in its own database session, under that user's own lock."""
     from app.core.tenant import bind
     from app.trading.cycle import run_cycle
+    from app.db import lease
     gen = get_db()
     db = next(gen)
+    name = f"cycle:{user_id}"
     try:
-        got = db.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), {"a": CYCLE_LOCK, "b": user_id}).scalar()
-        if not got:
+        owner = lease.acquire(db.get_bind(), name, CYCLE_LEASE)
+        if not owner:
             return {"skipped": "already running"}
         bind(db, user_id)
         try:
@@ -91,8 +93,8 @@ def run_user_cycle(user_id: int, started_at: datetime) -> dict:
             return out
         finally:
             bind(db, None)
-            db.execute(text("SELECT pg_advisory_unlock(:a, :b)"), {"a": CYCLE_LOCK, "b": user_id})
-            db.commit()
+            db.rollback()
+            lease.release(db.get_bind(), name, owner)
     finally:
         db.close()
 

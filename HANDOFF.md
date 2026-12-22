@@ -511,3 +511,13 @@ per account for the process (server/instruments/conditions 6 h, account settings
 state (snapshot) is still read fresh. A 429 / RATE_LIMIT answer pauses all Exness reads for 60 s (orders still go).
 Test: `test_exness_is_asked_once_and_pauses_when_told_to_slow_down`. Suite 428.
 Owner chose: trade on Paper now (Exness demo shows $0), keep "Ask me first".
+
+## Fix: stuck locks through Neon's pooler (Dec 22 2026)
+Seen live: the owner's account skipped by the scheduler for minutes/hours ("Runner not seen for 501 min") while ticks
+ran fine. Cause: session advisory locks (`pg_try_advisory_lock`) through Neon's POOLED address — the unlock can run
+on a different server connection, so the lock stays held and every tick says "already running". The order lock had
+the same flaw (would refuse every order as "another order is being sent"). Both now use `app/db/lease.py`: a row in
+`leases` (migration `e2f3a4b5c6d7`) taken/released in one statement, expiring by itself (cycle 280 s, orders 120 s).
+Also: Exness candles are read in pages of 1,000 (SLP on gold needs ~1,300). Tests: `test_lease.py`. Suite 432.
+Owner's live setup now: Paper, trading on, Ask me first until 17:00 NY; switched on by choice: London breakout
+GBP/USD + gold, Price action EUR/USD, Market structure EUR/USD, SLP gold.
