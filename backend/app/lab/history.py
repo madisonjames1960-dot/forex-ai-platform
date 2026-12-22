@@ -4,7 +4,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+import time
+
 from app.db.models import Candle
+from app.execution.oanda_broker import BrokerUncertain
 from app.market_data import service as market
 
 PAGE = 5000
@@ -17,6 +20,10 @@ def coverage(db: Session) -> list[dict]:
         .group_by(Candle.instrument, Candle.granularity).order_by(Candle.instrument, Candle.granularity)).all()
     return [{"instrument": r[0], "timeframe": r[1], "first": r[2].isoformat(), "last": r[3].isoformat(),
              "candles": r[4], "with_spread": r[5]} for r in rows]
+
+
+PAUSE_BETWEEN_PAGES = 1.0  # seconds, for a broker's own feed (Exness limits requests)
+RATE_WAIT = 61  # seconds to wait when the broker says slow down (Exness pauses 60 s)
 
 
 def sync(ctx, db: Session, instruments: list[str], timeframe: str, years: float) -> dict:
@@ -35,8 +42,25 @@ def sync(ctx, db: Session, instruments: list[str], timeframe: str, years: float)
         # Resume only when stored history already reaches back far enough and has spreads.
         start = last if first and with_spread and first <= want_start + timedelta(days=7) else want_start
         include_first, cursor, saved = True, start, int(summary.get(inst, 0))
+        broker_feed = hasattr(adapter, "feed_key")
         while cursor < end:
-            bars = adapter.get_candles_page(inst, timeframe, cursor, page, include_first)
+            try:
+                bars = adapter.get_candles_page(inst, timeframe, cursor, page, include_first)
+            except BrokerUncertain:
+                # the broker asked us to slow down: keep what is saved and carry on after its pause
+                if not hasattr(ctx, "checkpoint"):
+                    raise
+                summary[inst] = saved
+                ctx.progress((n + min((cursor - want_start) / (end - want_start), 1.0)) / total,
+                             f"{inst.replace('_', '/')}: {saved} candles saved; the broker asked for a pause, continuing shortly")
+                ctx.checkpoint({"saved": summary}, min_seconds=0)
+                if ctx.time_left() < RATE_WAIT + 30:  # a time-sliced job: pause now, the next slice resumes here
+                    from app.jobs.queue import JobYield
+                    raise JobYield()
+                time.sleep(RATE_WAIT)  # plenty of time left in this slice: wait out the broker's pause
+                continue
+            if broker_feed:
+                time.sleep(PAUSE_BETWEEN_PAGES)  # a broker's own feed has a request limit
             bars = [b for b in bars if b.complete]
             if not bars:
                 break

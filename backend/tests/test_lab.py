@@ -129,3 +129,78 @@ def test_lab_input_validation(client, auth):
     assert client.post("/api/lab/data/sync", headers=auth, json={"instruments": ["EUR_USD"]}).status_code == 503  # no provider
     assert len(client.get("/api/lab/strategies", headers=auth).json()["strategies"]) == 8
     assert client.post("/api/lab/jobs/999/cancel", headers=auth).status_code == 409
+
+
+def test_history_sync_pauses_when_the_broker_says_slow_down_and_resumes(db, monkeypatch):
+    """Gold comes from the user's own broker feed (Exness), which limits requests: a slow-down pauses the job
+    with what it saved, and the next slice carries on. It must not fail."""
+    from datetime import datetime, timedelta, timezone
+    from app.execution.oanda_broker import BrokerUncertain
+    from app.market_data.base import Bar
+    market.set_adapter(OandaAdapter("tok", "001", transport=history_transport([])))
+    monkeypatch.setattr(history, "PAUSE_BETWEEN_PAGES", 0)
+    monkeypatch.setattr(history, "RATE_WAIT", 0)  # no time limit here: it waits out the pause and retries
+    end = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+    class Feed:
+        feed_key, page_size, name, calls, refused = 7, 500, "exness_practice", 0, False
+
+        def get_candles_page(self, inst, tf, start, count, include_first=True):
+            Feed.calls += 1
+            if Feed.calls == 3 and not Feed.refused:
+                Feed.refused = True
+                raise BrokerUncertain("Exness asked us to slow down (too many requests); pausing 60 s.")
+            t0 = start if include_first else start + timedelta(hours=1)
+            out = [Bar(t0 + timedelta(hours=k), 2650, 2651, 2649, 2650.5, 1, True, 0.3) for k in range(count)]
+            return [b for b in out if b.time < end]
+
+    monkeypatch.setattr(market, "adapter_for", lambda db, inst: Feed())
+    j = queue.enqueue(db, "history_sync", {"instruments": ["XAU_USD"], "timeframe": "H1", "years": 0.5}, "me")
+    assert worker.run_once()
+    db.refresh(j)
+    assert j.status != "failed", j.error  # paused, not failed
+    for _ in range(5):
+        if j.status == "done":
+            break
+        worker.run_once()
+        db.refresh(j)
+    assert j.status == "done", (j.status, j.error)
+    n = db.scalar(select(func.count()).select_from(Candle).where(Candle.instrument == "XAU_USD"))
+    assert n >= 24 * 180 - 48, (n, Feed.calls, j.result)
+
+
+def test_history_sync_in_a_time_slice_pauses_and_keeps_its_place(db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import pytest as _pt
+    from app.execution.oanda_broker import BrokerUncertain
+    from app.jobs.queue import JobYield
+    from app.market_data.base import Bar
+    market.set_adapter(OandaAdapter("tok", "001", transport=history_transport([])))
+    monkeypatch.setattr(history, "PAUSE_BETWEEN_PAGES", 0)
+
+    class Feed:
+        feed_key, page_size, name, calls = 7, 500, "exness_practice", 0
+
+        def get_candles_page(self, inst, tf, start, count, include_first=True):
+            Feed.calls += 1
+            if Feed.calls == 2:
+                raise BrokerUncertain("Exness asked us to slow down")
+            return [Bar(start + timedelta(hours=k), 2650, 2651, 2649, 2650.5, 1, True, 0.3) for k in range(count)]
+
+    class Ctx:  # a serverless slice with 20 seconds left
+        partial: dict = {}
+        saved_partial: dict = {}
+
+        def progress(self, *a):
+            pass
+
+        def time_left(self):
+            return 20.0
+
+        def checkpoint(self, partial, min_seconds=20.0):
+            Ctx.saved_partial = partial
+
+    monkeypatch.setattr(market, "adapter_for", lambda db, inst: Feed())
+    with _pt.raises(JobYield):
+        history.sync(Ctx(), db, ["XAU_USD"], "H1", 0.5)
+    assert Ctx.saved_partial == {"saved": {"XAU_USD": 500}} and Feed.calls == 2
