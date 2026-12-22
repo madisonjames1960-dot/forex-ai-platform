@@ -6,12 +6,13 @@ const VERDICT: Record<TradePlan["verdict"], { tone: "up" | "warn" | "down"; text
   TRADE: { tone: "up", text: "TRADE" },
   "PRACTICE ONLY": { tone: "warn", text: "PRACTICE ONLY" },
   "NO TRADE": { tone: "down", text: "NO TRADE" },
+  "YOUR CHOICE": { tone: "warn", text: "YOUR CHOICE (not proven)" },
 };
 const LEVEL: Record<string, string> = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
 
 /** The structured trade plan: verdict, honest confidence from unseen-data results, levels, evidence and risks. */
 export function PlanView({ plan, compact = false }: { plan: TradePlan; compact?: boolean }) {
-  const v = VERDICT[plan.verdict];
+  const v = VERDICT[plan.verdict] ?? { tone: "warn" as const, text: String(plan.verdict) };
   const c = plan.confidence;
   return (
     <div className="mt-2 rounded-lg border border-line bg-panel-2/60 p-2.5 text-xs">

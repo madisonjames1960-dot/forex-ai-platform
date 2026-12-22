@@ -31,7 +31,7 @@ function Item({ it }: { it: WatchItem }) {
           <span className="text-xs text-muted">{it.strategy_name} · {it.timeframe === "M15" ? "15-min" : "1-hour"}</span>
           <Badge tone={st.tone}>{st.label}</Badge>
           {it.switched_on ? <Badge tone="accent">Switched on</Badge> : <Badge tone="muted">Watch only</Badge>}
-          {it.lab_verdict ? <VerdictBadge v={it.lab_verdict as Verdict} /> : <Badge tone="muted">Lab: not tested</Badge>}
+          {it.lab_verdict && ["promising", "weak", "rejected", "insufficient_trades"].includes(it.lab_verdict) ? <VerdictBadge v={it.lab_verdict as Verdict} /> : <Badge tone="muted">Lab: not tested</Badge>}
         </div>
         {it.total > 0 && (
           <div className="mt-2 flex items-center gap-2">

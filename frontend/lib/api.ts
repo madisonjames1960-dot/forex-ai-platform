@@ -219,7 +219,7 @@ export type TradeIdea = { id: number; status: "pending" | "approved" | "rejected
   signals: boolean; price_now: number | null; created_at: string; expires_at: string; decided_at: string | null;
   note: string | null; position_id: number | null; plan?: TradePlan | null; risk_pct?: number | null; limit_entry?: boolean };
 // Phase D: one structured plan per trade, with confidence only from unseen-data (out-of-sample) Lab results.
-export type TradePlan = { verdict: "TRADE" | "PRACTICE ONLY" | "NO TRADE"; verdict_reason: string; pair: string; side: "Buy" | "Sell";
+export type TradePlan = { verdict: "TRADE" | "PRACTICE ONLY" | "NO TRADE" | "YOUR CHOICE"; verdict_reason: string; pair: string; side: "Buy" | "Sell";
   direction: number; timeframe: string; strategy: string; strategy_name: string; entry: number | null; entry_zone: [number, number];
   stop: number; target: number | null; stop_pips: number; reward_to_risk: number | null; units: number; lots: number; risk_usd: number;
   regime: string | null; regime_text: string | null; evidence_for: string[]; evidence_against: string[]; invalidation: string;
