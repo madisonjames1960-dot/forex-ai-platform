@@ -113,6 +113,7 @@ SPEC_TTL = 6 * 3600     # server address, instrument names and contract details
 DETAILS_TTL = 300       # account settings
 QUOTE_TTL = 10          # live price for instruments Exness supplies (gold, silver ...)
 RATE_PAUSE = 60         # after Exness says "too many requests"
+TAIL = 30               # newest candles re-read each time once the older history is held
 _SHARED: dict = {}
 
 
@@ -122,7 +123,7 @@ def _shared(api_key: str, account_id: str, env: str) -> dict:
     k = hashlib.sha256(f"{env}|{api_key}|{account_id}".encode()).hexdigest()
     if k not in _SHARED:
         _SHARED[k] = {"host": None, "host_at": 0.0, "symbols": None, "symbols_at": 0.0, "cond": {}, "details": None,
-                      "details_at": 0.0, "quotes": {}, "pause_until": 0.0}
+                      "details_at": 0.0, "quotes": {}, "pause_until": 0.0, "candles": {}}
     return _SHARED[k]
 
 
@@ -672,8 +673,23 @@ class ExnessBroker(RealBroker):
 
     def get_candles(self, instrument: str, granularity: str, count: int) -> list[Bar]:
         """The newest `count` candles. Exness gives at most 1,000 per request, so longer histories (SLP needs
-        about 1,300 fifteen-minute candles) are read in pages going back in time."""
-        want, frm, rows, seen = max(count, 1), datetime.now(timezone.utc), [], set()
+        about 1,300 fifteen-minute candles) are read in pages going back in time - once. After that only the
+        newest few candles are asked for and joined to the held history, so a bot checking every minute
+        doesn't use up Exness's request limit."""
+        want, now = max(count, 1), datetime.now(timezone.utc)
+        key, step = (instrument, granularity), TIMEFRAMES[granularity]
+        held = self._sh["candles"].get(key)  # {time string: row}
+        if held:
+            newest = max((_utc(t) for t in held), default=None)
+            if len(held) >= want and newest and now - newest <= step * (TAIL - 2):
+                tail = self._candles(instrument, self.TF[granularity], now, -TAIL)
+                if tail:
+                    for c in tail:
+                        held[c.get("time")] = c  # newer copy of a still-forming candle wins
+                    rows = sorted(held.values(), key=lambda c: _utc(c.get("time")) or now)[-max(want, 6000):]
+                    self._sh["candles"][key] = {c.get("time"): c for c in rows}
+                    return self._bars(rows, granularity)[-count:]
+        frm, rows, seen = now, [], set()
         for _ in range(6):
             n = min(want - len(rows), self.page_size)
             if n <= 0:
@@ -687,6 +703,8 @@ class ExnessBroker(RealBroker):
             if oldest is None or len(chunk) < n:
                 break
             frm = oldest
+        if rows:
+            self._sh["candles"][key] = {c.get("time"): c for c in rows}
         return self._bars(rows, granularity)[-count:]
 
     def get_candles_page(self, instrument: str, granularity: str, start: datetime, count: int = 1000,

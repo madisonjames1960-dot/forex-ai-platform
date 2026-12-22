@@ -521,3 +521,10 @@ the same flaw (would refuse every order as "another order is being sent"). Both 
 Also: Exness candles are read in pages of 1,000 (SLP on gold needs ~1,300). Tests: `test_lease.py`. Suite 432.
 Owner's live setup now: Paper, trading on, Ask me first until 17:00 NY; switched on by choice: London breakout
 GBP/USD + gold, Price action EUR/USD, Market structure EUR/USD, SLP gold.
+
+## Fix: gold "candles not live" (Exness feed)
+- `ExnessBroker.get_candles` now keeps the history it already read (in `_SHARED[...]["candles"]`) and, while it is
+  fresh, asks Exness only for the newest `TAIL` = 30 candles each time. One request per check instead of 2+.
+- `market_data.service.get_candles`: if the user's broker feed fails, the error is logged, then the platform's own
+  data account (OANDA) is tried for live candles before falling back to stored (not live) candles.
+- Tests: second call in `test_exness_long_history_comes_in_pages`; `test_broker_candle_failure_falls_back_to_platform_live_data`.

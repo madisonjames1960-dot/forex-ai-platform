@@ -351,3 +351,8 @@ def test_exness_long_history_comes_in_pages(db, fx):  # noqa: F811
     times = [b.time for b in bars]
     assert times == sorted(times) and len(set(times)) == 1300
     assert all((b - a) == timedelta(minutes=15) for a, b in zip(times, times[1:]))
+    # the next check (a minute later) asks only for the newest few candles and keeps the held history
+    calls.clear()
+    again = broker(db, fx).get_candles("XAU_USD", "M15", 1300)
+    assert calls == [-30] and len(again) == 1300
+    assert [b.time for b in again] == times

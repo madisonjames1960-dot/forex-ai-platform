@@ -1,4 +1,5 @@
 """Market data service: talks to the adapter, validates, stores, and caches."""
+import logging
 import threading
 import time
 from datetime import datetime, timezone
@@ -14,6 +15,8 @@ from app.market_data.base import MarketDataAdapter, ProviderNotConfigured
 from app.market_data import rates
 from app.market_data.instruments import ALL, MAJORS, TIMEFRAMES, display_name, pip_size
 from app.market_data.validation import quote_status, validate_bars
+
+log = logging.getLogger(__name__)
 
 _adapter: MarketDataAdapter | None = None
 _adapter_lock = threading.Lock()
@@ -235,17 +238,27 @@ def get_candles(db: Session, instrument: str, granularity: str, count: int) -> d
     from app.market_data.base import ProviderError
 
     adapter = adapter_for(db, instrument)  # raises if not configured - we never serve data without a provider set up
+    failed = None
     try:
         bars = adapter.get_candles(instrument, granularity, count)
     except Exception as e:
         broker = hasattr(adapter, "feed_key")  # the user's own broker
         if not isinstance(e, ProviderError) and not broker:
             raise
+        failed = e
         if broker:
             _mark_feed_failed(adapter)
+            log.warning("broker candles failed for %s %s: %s", instrument, granularity, e)
+            try:  # the platform's own data account may carry it too: live prices beat stored ones
+                platform = get_adapter()
+                bars = platform.get_candles(instrument, granularity, count)
+                adapter, failed = platform, None
+            except Exception as e2:
+                log.warning("platform candles also failed for %s %s: %s", instrument, granularity, e2)
+    if failed is not None:
         cached = _from_db(db, instrument, granularity, count)
         return {"instrument": instrument, "granularity": granularity, "source": "database_cache",
-                "live": False, "warning": f"Live fetch failed: {e} Showing last stored candles.",
+                "live": False, "warning": f"Live fetch failed: {failed} Showing last stored candles.",
                 "candles": cached, "quality": None}
 
     clean, report = validate_bars(bars, TIMEFRAMES[granularity])

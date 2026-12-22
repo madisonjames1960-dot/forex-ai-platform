@@ -9,6 +9,7 @@ import pytest
 from app.market_data import service
 from app.market_data.adapters.oanda import OandaAdapter, parse_time
 from app.market_data.base import ProviderError
+from app.db.session import get_db
 
 
 def oanda_transport(status=200, prices=None, candles=None):
@@ -97,3 +98,32 @@ def test_system_status_defaults_are_safe(client, auth):
 def test_adapter_requires_credentials():
     with pytest.raises(ProviderError):
         OandaAdapter("", "")
+
+
+@pytest.fixture
+def db():
+    gen = get_db()
+    s = next(gen)
+    yield s
+    s.close()
+
+
+def test_broker_candle_failure_falls_back_to_platform_live_data(db, monkeypatch):
+    """When the user's broker feed fails, live candles from the platform's own data account beat stored ones."""
+    t0 = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0) - timedelta(hours=5)
+    candles = [{"time": ts(t0 + timedelta(hours=i)), "volume": 5, "complete": i < 4,
+                "mid": {"o": "2650", "h": "2652", "l": "2648", "c": "2651"}} for i in range(5)]
+    service.set_adapter(OandaAdapter("tok", "001", transport=oanda_transport(candles=candles)))
+
+    class Feed:
+        feed_key = 987654
+        def get_candles(self, *a):
+            raise ProviderError("Exness asked us to slow down")
+
+    monkeypatch.setattr(service, "adapter_for", lambda db, inst: Feed())
+    body = service.get_candles(db, "XAU_USD", "H1", 50)
+    assert body["live"] is True and body["source"] != "database_cache" and len(body["candles"]) == 5
+
+    service.set_adapter(OandaAdapter("tok", "001", transport=oanda_transport(status=500)))
+    body = service.get_candles(db, "XAU_USD", "H1", 50)
+    assert body["live"] is False and body["source"] == "database_cache" and "slow down" in body["warning"]
