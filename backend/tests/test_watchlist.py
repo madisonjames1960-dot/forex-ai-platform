@@ -92,6 +92,13 @@ def test_switched_on_strategy_says_what_it_is_waiting_for(client, auth, db, fake
     assert row is not None and row.summary == mine[0]["result"]
 
 
-def test_cycle_keeps_working_and_fills_the_watchlist(client, auth, db, fake):
+def test_cycle_keeps_working_and_fills_the_watchlist(client, auth, db, fake, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "cycle_runs_watchlist", True)
     run_cycle(db, NOW)
     assert db.scalar(select(func.count()).select_from(Opportunity)) > 0
+
+
+def test_cycle_skips_the_watchlist_by_default(client, auth, db, fake):
+    run_cycle(db, NOW)  # trading still runs; the explanation-only scan waits for "Scan now"
+    assert db.scalar(select(func.count()).select_from(Opportunity)) == 0

@@ -93,7 +93,7 @@ export function WatchlistCard() {
   return (
     <Card title="Opportunity watchlist" right={<Button variant="ghost" className="!px-3 !py-1.5 text-xs" disabled={busy} onClick={scan}>{busy ? "Scanning…" : "Scan now"}</Button>}>
       <p className="mb-2 text-sm text-muted">
-        Every strategy on every instrument with prices ({d?.instruments.length ?? "…"}), refreshed every few minutes. The bar shows how many of
+        Every strategy on every instrument with prices ({d?.instruments.length ?? "…"}), refreshed when you press Scan now. The bar shows how many of
         the strategy&apos;s own entry rules are met. <b>It is not a chance of winning.</b> Watching is not permission: only switched-on
         strategies trade, and every trade waits for your Approve.
       </p>

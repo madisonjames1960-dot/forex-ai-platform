@@ -2,7 +2,7 @@
 import os
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -76,6 +76,10 @@ class Settings(BaseSettings):
     # Off by default: on the free host those slices used most of the monthly processing time. Lab jobs then run
     # only while the Lab page is open (it calls /api/jobs/work). Set CRON_RUNS_LAB_JOBS=true to turn it back on.
     cron_runs_lab_jobs: bool = False
+    # Whether each trading cycle also refreshes the opportunity watchlist (every strategy on every pair). Off by
+    # default: it explains setups only, places nothing, and used most of each run's processing time. The
+    # Watchlist page's "Scan now" button still refreshes it. Set CYCLE_RUNS_WATCHLIST=true to turn it back on.
+    cycle_runs_watchlist: bool = False
     # Apply database migrations automatically at startup (safe: uses a Postgres advisory lock).
     auto_migrate: bool = True
 
@@ -96,6 +100,15 @@ class Settings(BaseSettings):
     # Login protection
     login_max_failures: int = 5
     login_lockout_minutes: int = 15
+
+    @model_validator(mode="after")
+    def _derive_push_keys(self):
+        # No VAPID keys set: derive a fixed pair from JWT_SECRET, so phone alerts work without copying keys around.
+        if (self.environment != "development" and not self.vapid_public_key and not self.vapid_private_key
+                and self.jwt_secret):
+            from app.notify.vapid import derive
+            self.vapid_public_key, self.vapid_private_key = derive(self.jwt_secret)
+        return self
 
     @field_validator("database_url")
     @classmethod

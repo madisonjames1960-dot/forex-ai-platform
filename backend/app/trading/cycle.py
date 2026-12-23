@@ -641,9 +641,9 @@ def run_cycle(db: Session, now: datetime | None = None) -> dict:
         finally:
             if hasattr(broker, "close_session"):
                 broker.close_session()
-    try:  # the watchlist: every strategy on every watched instrument, about every 15 minutes (explanation only)
+    try:  # the watchlist (explanation only): only when CYCLE_RUNS_WATCHLIST is on; otherwise "Scan now" refreshes it
         from app.trading import watch
-        if watch.AUTO:
+        if watch.AUTO and get_settings().cycle_runs_watchlist:
             watch.scan(db, broker, quotes, now, summary if broker is not None else None,
                        ok if broker is not None else False, bnote if broker is not None else "")
     except Exception:

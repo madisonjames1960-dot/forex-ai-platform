@@ -43,6 +43,17 @@ async def lifespan(app: FastAPI):
             upgrade_head()
         except Exception:  # the app still starts; /api/health will show the database problem
             log.exception("automatic migration failed")
+        try:  # move saved broker keys to ENCRYPTION_KEY when it is set (no-op otherwise, and once done)
+            from app.core.crypto import rotate_saved_tokens
+            from app.db.session import get_db
+            gen = get_db()
+            db = next(gen)
+            try:
+                rotate_saved_tokens(db)
+            finally:
+                db.close()
+        except Exception:
+            log.exception("moving saved broker keys to ENCRYPTION_KEY failed")
     # Always-on server: the job worker runs as a thread. Serverless (Vercel): jobs run from /api/cron/tick.
     if get_settings().run_worker:
         from app.jobs import worker
