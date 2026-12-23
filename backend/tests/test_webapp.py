@@ -39,6 +39,16 @@ def test_tick_runs_cycle_and_jobs(client, auth, cron_secret, fake):
     assert client.get(f"/api/cron/tick?key={cron_secret}").status_code == 200  # simple schedulers can use ?key=
 
 
+def test_tick_skips_lab_jobs_unless_turned_on(client, auth, cron_secret, monkeypatch):
+    from app.jobs import worker as w
+    calls = []
+    monkeypatch.setattr(w, "run_for", lambda s: calls.append(s) or 1)
+    h = {"Authorization": f"Bearer {cron_secret}"}
+    assert client.post("/api/cron/tick", headers=h).json()["job_slices"] == 0 and calls == []
+    monkeypatch.setattr(get_settings(), "cron_runs_lab_jobs", True)
+    assert client.post("/api/cron/tick", headers=h).json()["job_slices"] == 1 and len(calls) == 1
+
+
 def test_backtest_pauses_and_resumes_without_redoing_work(client, auth, db, monkeypatch):
     market.set_adapter(OandaAdapter("tok", "001", transport=history_transport([])))
     client.post("/api/lab/data/sync", headers=auth, json={"instruments": ["EUR_USD"], "years": 0.5})

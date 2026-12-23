@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     run_worker: bool = Field(default_factory=lambda: not bool(os.environ.get("VERCEL")))
     # Secret the scheduler (cron-job.org) sends to /api/cron/tick. Empty = tick endpoint disabled.
     cron_secret: str = ""
+    # Whether /api/cron/tick also works queued Lab jobs (history downloads, backtests) after the trading cycles.
+    # Off by default: on the free host those slices used most of the monthly processing time. Lab jobs then run
+    # only while the Lab page is open (it calls /api/jobs/work). Set CRON_RUNS_LAB_JOBS=true to turn it back on.
+    cron_runs_lab_jobs: bool = False
     # Apply database migrations automatically at startup (safe: uses a Postgres advisory lock).
     auto_migrate: bool = True
 

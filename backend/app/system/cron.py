@@ -1,8 +1,8 @@
 """Scheduled work for serverless hosting.
 
 An external scheduler (cron-job.org, free) calls POST /api/cron/tick every few minutes with the secret.
-Each tick: one trading cycle (manage positions, reconcile, new bars), alerts, then queued Lab jobs for the
-rest of the time slice. A lease (app/db/lease.py) guarantees two ticks never run one user's cycle at the same time.
+Each tick: one trading cycle (manage positions, reconcile, new bars) and alerts. Queued Lab jobs run from the
+tick only when CRON_RUNS_LAB_JOBS is on; otherwise they run while the Lab page is open (/api/jobs/work). A lease (app/db/lease.py) guarantees two ticks never run one user's cycle at the same time.
 """
 import hmac
 import logging
@@ -120,8 +120,9 @@ def tick(request: Request, db: Session = Depends(get_db)):
             continue
         results[str(uid)] = run_user_cycle(uid, started_at)
     out = {"users": len(users), "cycles": results, "waiting": waiting, "job_slices": 0}
-    from app.jobs import worker
-    out["job_slices"] = worker.run_for(max(0.0, TICK_BUDGET - (time.monotonic() - started)))
+    if get_settings().cron_runs_lab_jobs:  # off by default; Lab jobs run while the Lab page is open
+        from app.jobs import worker
+        out["job_slices"] = worker.run_for(max(0.0, TICK_BUDGET - (time.monotonic() - started)))
     out["seconds"] = round(time.monotonic() - started, 1)
     return out
 
