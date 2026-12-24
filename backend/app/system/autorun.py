@@ -1,10 +1,10 @@
-"""The owner's Start/Stop switch for automatic trading, run by the server itself.
+"""Each user's own Start/Stop switch for automatic trading, run by the server itself.
 
-While the switch is on (platform_settings.auto_run_on), a background thread runs one round of scheduled work
-(app/system/cron.run_tick: every active user's trading cycle) every AUTO_RUN_MINUTES. It also asks the server's
-own public address for /api/health, because a free Render server goes to sleep after 15 minutes without outside
-requests. While the switch is off it does nothing, so the server can sleep and use no hours.
-The switch lives in the database, so after a restart the thread picks up where it was.
+While at least one active user has their switch on (system_state.auto_run_on), a background thread runs one round
+every AUTO_RUN_MINUTES: the trading cycle of each user whose switch is on, and nobody else's. It also asks the
+server's own public address for /api/health, because a free Render server sleeps after 15 minutes without outside
+requests. While every switch is off it does nothing, so the server can sleep and use no hours.
+The switches live in the database, so after a restart the thread picks up where it was.
 """
 import logging
 import os
@@ -29,8 +29,17 @@ def _settings_row(db):
     return platform_settings(db)
 
 
+def users_on(db) -> set[int]:
+    """Active users whose own switch is on."""
+    from sqlalchemy import select
+    from app.db.models import SystemState, User
+    q = select(SystemState.user_id).join(User, User.id == SystemState.user_id).where(
+        SystemState.auto_run_on.is_(True), User.is_active.is_(True))
+    return set(db.scalars(q.execution_options(all_users=True)).all())
+
+
 def is_on(db) -> bool:
-    return bool(_settings_row(db).auto_run_on)
+    return bool(users_on(db))
 
 
 def due(last_at: datetime | None, now: datetime, minutes: float) -> bool:
@@ -55,8 +64,9 @@ def run_round_if_due(now: datetime | None = None) -> dict | None:
     gen = get_db()
     db = next(gen)
     try:
+        only = users_on(db)
         row = _settings_row(db)
-        if not row.auto_run_on or not due(row.auto_run_last_at, now, get_settings().auto_run_minutes):
+        if not only or not due(row.auto_run_last_at, now, get_settings().auto_run_minutes):
             return None
         row.auto_run_last_at = now  # claim this round first, so a restart can't run it twice
         db.commit()
@@ -65,7 +75,7 @@ def run_round_if_due(now: datetime | None = None) -> dict | None:
     gen = get_db()
     db = next(gen)
     try:
-        out = run_tick(db)  # closes db itself before the cycles
+        out = run_tick(db, only=only)  # closes db itself before the cycles
     except Exception as e:
         log.error("automatic trading round failed: %s", traceback.format_exc())
         out = {"cycles": {}, "error": f"{type(e).__name__}: {e}"[:300]}

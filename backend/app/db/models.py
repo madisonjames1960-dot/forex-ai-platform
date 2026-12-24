@@ -62,6 +62,10 @@ class SystemState(Owned, Base):
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     auto_approve_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # This user's own Start/Stop switch: while on, the server runs this user's trading cycle every few minutes by
+    # itself, even with the site closed. Only this user can change it.
+    auto_run_on: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    auto_run_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     runner_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     broker: Mapped[str] = mapped_column(String(20), default="paper", server_default="paper")  # paper | <oanda|ctrader|metaapi>_<practice|live>
     # The user's saved broker connection used when broker is not "paper" (None = the owner's server settings).
@@ -484,7 +488,7 @@ class PlatformSettings(Base):
     signups_open: Mapped[bool] = mapped_column(Boolean, default=True)
     ai_user_daily_limit: Mapped[int] = mapped_column(Integer, default=30)  # AI calls per non-owner user per day
     max_users: Mapped[int] = mapped_column(Integer, default=200)
-    # Owner's Start/Stop switch: while on, the server runs everyone's trading cycle every few minutes by itself.
+    # Retired single switch (now per user on system_state). auto_run_last_at/_result time the server's shared rounds.
     auto_run_on: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     auto_run_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     auto_run_changed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -99,9 +99,10 @@ def run_user_cycle(user_id: int, started_at: datetime) -> dict:
         db.close()
 
 
-def run_tick(db: Session) -> dict:
+def run_tick(db: Session, only: set[int] | None = None) -> dict:
     """One round of scheduled work: the calendar, then every active user's trading cycle. Used by the outside
-    timer (/api/cron/tick) and by the server's own Start/Stop switch (app/system/autorun.py)."""
+    timer (/api/cron/tick) and by the server's own rounds for users whose Start/Stop switch is on
+    (app/system/autorun.py, which passes `only`: just those users)."""
     started = time.monotonic()
     started_at = datetime.now(timezone.utc)
     try:  # shared by everyone; refreshed here so it stays fresh even when nobody is trading
@@ -111,6 +112,8 @@ def run_tick(db: Session) -> dict:
         db.rollback()
         log.exception("calendar refresh failed")
     users = users_to_run(db)
+    if only is not None:
+        users = [u for u in users if u in only]
     db.close()
     results, waiting = {}, 0
     for uid in users:

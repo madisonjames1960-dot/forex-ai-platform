@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { Badge, Button, Card, ErrorNote, Skeleton } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { usePolling } from "@/lib/usePolling";
-import AutoRunCard from "@/components/AutoRunCard";
 
 type AdminUser = {
   id: number; name: string; email: string; role: string; active: boolean; email_verified: boolean;
@@ -54,8 +53,6 @@ export default function AdminPage() {
         <p className="text-sm text-muted">Who uses the platform, and who can join. Only you see this page.</p>
       </div>
       {(error || users.error || platform.error) && <ErrorNote error={(error || users.error || platform.error)!} />}
-
-      <AutoRunCard />
 
       <Card title="Sign-ups">
         {!form ? <Skeleton className="h-24" /> : (

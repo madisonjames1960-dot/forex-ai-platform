@@ -7,6 +7,7 @@ import { SignalsCard } from "@/components/SignalsCard";
 import { TradeIdeasCard } from "@/components/TradeIdeas";
 import { WatchlistCard } from "@/components/Watchlist";
 import { SafeSection } from "@/components/SafeSection";
+import AutoRunCard from "@/components/AutoRunCard";
 import { StopSuggestionsCard } from "@/components/StopSuggestions";
 import { ChooseStrategy } from "@/components/ChooseStrategy";
 import { LimitOrdersCard } from "@/components/LimitOrders";
@@ -112,15 +113,8 @@ export default function TradingPage() {
       {d.broker.real_broker && d.broker.error && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">{bi?.title ?? "Broker"} problem: {d.broker.error} New trades are blocked until the connection is healthy.</p>}
       {d.controls.emergency_stop && <p className="rounded-xl border border-down/40 bg-down/10 p-3 text-sm text-down">Emergency stop is ON. No new trades will open, and any trade still open is closed at the market price (retried every few minutes if it fails).</p>}
 
-      <div className={`rounded-xl border p-3 text-sm ${d.runner.running ? "border-up/30 bg-up/10" : "border-warn/30 bg-warn/10"}`}>
-        <p className={d.runner.running ? "text-up" : "text-warn"}>
-          {d.runner.running ? `Runner active (last cycle ${d.runner.seconds_ago}s ago).`
-            : d.runner.last_seen ? `Runner not seen for ${Math.round((d.runner.seconds_ago ?? 0) / 60)} min. Trades are not being managed.` : "Runner has not started yet."}
-        </p>
-        {!d.runner.running && <p className="mt-1 text-xs text-ink/80">Start it on your PC: in the backend folder run <code>python -m app.trading.runner</code> (see README). Or run one cycle now to test.</p>}
-        {d.runner.message && d.runner.message !== "OK" && <p className="mt-1 text-xs text-muted">Last note: {d.runner.message}</p>}
-        <button disabled={busy} onClick={() => act(() => post("/api/trading/cycle"), "Cycle finished.")} className="mt-2 text-xs text-accent-2 underline disabled:opacity-50">Run one cycle now</button>
-      </div>
+      <AutoRunCard runner={d.runner} onChange={() => ov.refresh()} busyOutside={busy}
+        onRunOnce={() => act(() => post("/api/trading/cycle"), "Check finished.")} />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label={a.simulated ? "Balance (simulated)" : `Balance (${bi?.title ?? "broker"} ${live ? "real money" : "demo"})`} value={usd(a.balance)} />
