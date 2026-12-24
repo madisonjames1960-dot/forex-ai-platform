@@ -66,9 +66,15 @@ export async function api<T>(path: string, init: RequestInit = {}, timeoutMs = 7
   try {
     res = await fetch(`${API_URL}${path}`, { ...init, headers: { ...headers, ...(init.headers as object) }, signal: controller.signal });
   } catch {
-    throw new ApiError(0, "Cannot reach the server. It may be waking up or offline. Try again in a moment.");
+    throw new ApiError(0, "Forex AI is still getting ready, or you're offline. Try again in a moment.");
   } finally {
     clearTimeout(timer);
+  }
+  // Only Forex AI's own JSON answers count. Anything else (an error page or a holding page while the back end
+  // starts up) is treated as "not ready yet" and never shown.
+  const type = res.headers.get("content-type") || "";
+  if (type.includes("text/html") || ([502, 503, 504].includes(res.status) && !type.includes("application/json"))) {
+    throw new ApiError(0, "Forex AI is still getting ready. Try again in a moment.");
   }
   if (res.status === 401 && !path.startsWith("/api/auth/login")) {
     token.clear();

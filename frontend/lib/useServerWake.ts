@@ -1,48 +1,84 @@
 "use client";
 import { useEffect, useState } from "react";
 
-export type WakeState = { ready: boolean; seconds: number; failed: boolean };
+export type WakeState = { ready: boolean; seconds: number; slow: boolean; failed: boolean };
 
-// Pings the public health check until the server answers, so it is awake by the time you sign in.
-// The server sleeps when nobody uses it; the first answer after that can take a little while.
-export function useServerWake(): WakeState {
-  const [state, setState] = useState<WakeState>({ ready: false, seconds: 0, failed: false });
+// Forex AI's back end rests when nobody uses it, and the first answer after that can take up to a minute or two.
+// One shared check for the whole app: it asks /api/health until a real answer comes back. Anything that isn't
+// Forex AI's own JSON answer (a timeout, an error page, a holding page) counts as "still getting ready".
+const SLOW_AFTER = 45_000; // say "almost there" after this
+const GIVE_UP_AFTER = 300_000; // stop and offer a reload after 5 minutes
 
-  useEffect(() => {
-    let stopped = false;
-    const started = Date.now();
-    const clock = setInterval(() => {
-      if (!stopped) setState((s) => (s.ready ? s : { ...s, seconds: Math.round((Date.now() - started) / 1000) }));
-    }, 1000);
+type Listener = (s: WakeState) => void;
+let current: WakeState = { ready: false, seconds: 0, slow: false, failed: false };
+let running = false;
+let startedAt = 0;
+const listeners = new Set<Listener>();
 
-    const ping = async () => {
-      while (!stopped) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 60000);
-        try {
-          const r = await fetch("/api/health", { cache: "no-store", signal: controller.signal });
-          if (r.ok) {
-            setState({ ready: true, seconds: Math.round((Date.now() - started) / 1000), failed: false });
-            return;
-          }
-        } catch {
-          /* still waking or offline: try again below */
-        } finally {
-          clearTimeout(timer);
-        }
-        if (Date.now() - started > 120000) {
-          setState((s) => ({ ...s, failed: true }));
-          return;
-        }
-        await new Promise((r) => setTimeout(r, 3000));
+function publish(next: WakeState) {
+  current = next;
+  listeners.forEach((l) => l(current));
+}
+
+async function isAwake(): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    const r = await fetch("/api/health", { cache: "no-store", signal: controller.signal, headers: { Accept: "application/json" } });
+    if (!r.ok || !(r.headers.get("content-type") || "").includes("application/json")) return false;
+    const body = (await r.json()) as { status?: string };
+    return body?.status === "ok";
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function start() {
+  if (running || current.ready) return;
+  running = true;
+  startedAt = Date.now();
+  publish({ ready: false, seconds: 0, slow: false, failed: false });
+  const clock = setInterval(() => {
+    if (current.ready || current.failed) return clearInterval(clock);
+    const ms = Date.now() - startedAt;
+    publish({ ...current, seconds: Math.round(ms / 1000), slow: ms > SLOW_AFTER });
+  }, 1000);
+  (async () => {
+    while (true) {
+      if (await isAwake()) {
+        publish({ ready: true, seconds: Math.round((Date.now() - startedAt) / 1000), slow: false, failed: false });
+        break;
       }
-    };
-    ping();
+      if (Date.now() - startedAt > GIVE_UP_AFTER) {
+        publish({ ...current, failed: true });
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    running = false;
+    clearInterval(clock);
+  })();
+}
+
+// Try again after "failed" (the Reload button uses a full page load instead).
+export function retryWake() {
+  if (!current.ready) {
+    current = { ready: false, seconds: 0, slow: false, failed: false };
+    start();
+  }
+}
+
+export function useServerWake(): WakeState {
+  const [state, setState] = useState<WakeState>(current);
+  useEffect(() => {
+    listeners.add(setState);
+    queueMicrotask(() => setState(current));
+    start();
     return () => {
-      stopped = true;
-      clearInterval(clock);
+      listeners.delete(setState);
     };
   }, []);
-
   return state;
 }

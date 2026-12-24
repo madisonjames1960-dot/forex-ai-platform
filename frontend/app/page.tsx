@@ -103,7 +103,7 @@ export default function Home() {
           <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
             <Link href="/login"
               className={`inline-flex w-full items-center justify-center rounded-xl px-6 py-3 text-sm font-medium text-white transition sm:w-auto ${wake.ready ? "bg-accent hover:bg-accent-2" : "bg-accent/70 hover:bg-accent"}`}>
-              {wake.ready ? "Sign in" : "Sign in (server still waking)"}
+              {wake.ready ? "Sign in" : "Sign in (getting ready)"}
             </Link>
             <a href="#features" className="inline-flex w-full items-center justify-center rounded-xl border border-line px-6 py-3 text-sm font-medium hover:bg-white/5 sm:w-auto">
               See what it does
@@ -111,7 +111,7 @@ export default function Home() {
           </div>
           {!wake.ready && !wake.failed && (
             <p className="mx-auto mt-3 max-w-md text-xs text-muted">
-              The server sleeps when nobody uses it. Waking it takes a few seconds, sometimes up to a minute. Read on meanwhile.
+              Forex AI is getting ready for you. This takes a few seconds, sometimes up to a minute. Read on meanwhile.
             </p>
           )}
         </section>

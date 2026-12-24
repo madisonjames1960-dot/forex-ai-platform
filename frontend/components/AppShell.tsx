@@ -6,6 +6,8 @@ import { ApiError, api, savedUser, token, type CachedUser } from "@/lib/api";
 import ControlsBar from "./Controls";
 import AccountBanner from "./AccountBanner";
 import InstallApp from "./InstallApp";
+import WakeScreen from "./WakeScreen";
+import { useServerWake } from "@/lib/useServerWake";
 
 const ADMIN = { href: "/admin", label: "Admin", icon: "M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0" };
 
@@ -53,16 +55,23 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   // Open at once with the name saved on this device; the server check below runs in the background.
   const [user, setUser] = useState<CachedUser | null>(null);
-  const [waking, setWaking] = useState(false);
+  const wake = useServerWake();
+  // Show the Forex AI loading screen only if the back end hasn't answered within a moment, so a fast answer never flashes it.
+  const [showWake, setShowWake] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setShowWake(true), 700);
+    return () => clearTimeout(t);
+  }, []);
 
   useEffect(() => {
-    if (!token.get()) {
-      router.replace("/login");
-      return;
-    }
+    if (!token.get()) router.replace("/login");
+  }, [router]);
+
+  // Ask who you are only once the back end has answered, so a slow start never signs you out.
+  useEffect(() => {
+    if (!wake.ready || !token.get()) return;
     const cached = savedUser.get();
     if (cached) queueMicrotask(() => setUser((u) => u ?? cached));
-    const slow = setTimeout(() => setWaking(true), 3000);
     api<CachedUser>("/api/auth/me")
       .then((u) => {
         setUser(u);
@@ -70,12 +79,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         renewSignIn();
       })
       .catch((e) => {
-        // Signed out (401) is already sent to the sign-in page by api(). If the server is only slow or
-        // waking up, stay here when we know who you are: each screen retries on its own.
+        // Signed out (401) is already sent to the sign-in page by api(). If the back end is only slow,
+        // stay here when we know who you are: each screen retries on its own.
         if (!(e instanceof ApiError && e.status === 0 && savedUser.get())) router.replace("/login");
-      })
-      .finally(() => clearTimeout(slow));
-  }, [router]);
+      });
+  }, [router, wake.ready]);
 
   const nav = user?.role === "owner" ? [...NAV, ADMIN] : NAV;
   const wide = pathname.startsWith("/overview"); // the trading terminal uses the full screen width
@@ -85,13 +93,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     router.replace("/login");
   };
 
-  if (!user) {
+  if (!wake.ready || !user) {
+    if (showWake) return <WakeScreen wake={wake} />;
     return (
       <div className="grid min-h-screen place-items-center p-6 text-center">
-        <div>
-          <div className="mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-          <p className="text-sm text-muted">{waking ? "Waking up the server. On the free plan this can take up to a minute..." : "Loading..."}</p>
-        </div>
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
       </div>
     );
   }
