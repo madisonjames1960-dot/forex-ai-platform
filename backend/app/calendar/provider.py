@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 
+import logging
+
 import httpx
+
+log = logging.getLogger(__name__)
 
 BASE_URL = "https://www.financecalendar.com/wp-json/fc/v1"
 
@@ -194,13 +198,16 @@ class ForexFactoryClient:
     name = "forexfactory"
     calls_per_refresh = 1
 
-    def __init__(self, transport: httpx.BaseTransport | None = None):
+    def __init__(self, transport: httpx.BaseTransport | None = None, relay_url: str = ""):
         self._client = httpx.Client(timeout=15.0, transport=transport, follow_redirects=False,
                                     headers={"Accept": "application/json", "User-Agent": "forex-ai-platform/1.0"})
+        # The same weekly file, fetched through the website's own address (FF_RELAY_URL). Used only when the
+        # direct fetch fails, for example when the feed turns away the server's shared outgoing address.
+        self._urls = [FF_URL] + ([relay_url] if relay_url and relay_url != FF_URL else [])
 
-    def fetch_events(self, now: datetime) -> tuple[list[Event], int, bool]:
+    def _fetch_one(self, url: str) -> tuple[list[Event], int]:
         try:
-            r = self._client.get(FF_URL)
+            r = self._client.get(url)
         except httpx.HTTPError:
             raise CalendarError("Could not reach the Forex Factory calendar.")
         if r.status_code == 429:
@@ -216,7 +223,20 @@ class ForexFactoryClient:
         events, skipped = parse_ff(payload)
         if not events:
             raise CalendarError("Forex Factory sent an empty calendar.")
-        return events, skipped, False
+        return events, skipped
+
+    def fetch_events(self, now: datetime) -> tuple[list[Event], int, bool]:
+        first_error: CalendarError | None = None
+        for i, url in enumerate(self._urls):
+            try:
+                events, skipped = self._fetch_one(url)
+                if i > 0:
+                    log.info("calendar: direct Forex Factory fetch failed (%s); used the website relay", first_error)
+                return events, skipped, False
+            except CalendarError as e:
+                first_error = first_error or e
+                log.warning("calendar: fetch %s failed: %s", "direct" if i == 0 else "relay", e)
+        raise first_error or CalendarError("Could not reach the Forex Factory calendar.")
 
     def window(self, now: datetime, events: list[Event]) -> tuple[datetime, datetime]:
         """The feed is one whole week: replace exactly the span it covers."""

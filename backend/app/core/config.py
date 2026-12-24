@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     calendar_provider: str = "forexfactory"
     ff_refresh_hours: float = 3.0  # gentle on a free feed; the week's list rarely changes
     ff_daily_limit: int = 24
+    ff_relay_url: str = ""  # optional second address for the same weekly feed (the website's /feeds/ff-week.json)
     calendar_stale_hours: float = 26.0  # older than this, news risk counts as unknown (trades blocked)
     finance_calendar_api_key: str = ""
     calendar_refresh_hours: float = 20.0
@@ -52,6 +53,7 @@ class Settings(BaseSettings):
     # Trading-condition checks (Phase 2 analysis; the risk engine in Phase 4 enforces its own limits)
     event_block_minutes: int = 30
     analysis_cache_seconds: float = 60.0
+    display_cache_seconds: float = 300.0  # scan, Market Intelligence and briefing screens share results this long
 
     # AI (Google Gemini). Key stays on the server; it is never sent to the browser or written to logs.
     gemini_api_key: str = ""

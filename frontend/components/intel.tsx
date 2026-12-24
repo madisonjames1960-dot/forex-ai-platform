@@ -150,7 +150,7 @@ function StrengthBars({ rows }: { rows: StrengthRow[] }) {
 }
 
 export function ConditionsCard() {
-  const c = usePolling(() => api<ConditionsResp>("/api/intel/conditions"), 120000, "", "intel-conditions");
+  const c = usePolling(() => api<ConditionsResp>("/api/intel/conditions"), 300000, "", "intel-conditions");
   const [open, setOpen] = useState<string | null>(null);
   const [period, setPeriod] = useState<"today" | "five_days">("today");
   const d = c.data;

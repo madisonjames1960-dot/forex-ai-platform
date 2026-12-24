@@ -28,7 +28,7 @@ def _client():
     if _client_override is not None:
         return _client_override
     if provider_name() == ForexFactoryClient.name:
-        return ForexFactoryClient()
+        return ForexFactoryClient(relay_url=get_settings().ff_relay_url.strip())
     return FinanceCalendarClient(get_settings().finance_calendar_api_key)
 
 

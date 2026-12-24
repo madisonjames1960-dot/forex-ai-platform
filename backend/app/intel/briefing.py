@@ -28,7 +28,7 @@ REFRESH_MINUTES = 60
 
 
 def gather(db: Session, now: datetime) -> dict:
-    from app.analysis.service import analyse_instrument
+    from app.analysis.service import analyse_for_display
     ch = mkt.changes(db)
     strength = mkt.strength_from_changes(ch["today"]) if ch["ok"] else []
     strength5 = mkt.strength_from_changes(ch["five_days"]) if ch["ok"] else []
@@ -36,7 +36,7 @@ def gather(db: Session, now: datetime) -> dict:
     from app.market_data.watch import enabled
     for inst in enabled(db):
         try:
-            pairs.append(cond.classify(inst, analyse_instrument(db, inst)))
+            pairs.append(cond.classify(inst, analyse_for_display(db, inst)))
         except ProviderError:
             pairs.append({"instrument": inst, "primary": "no_data", "labels": ["no_data"],
                           "headline": f"No price data for {pair(inst)} right now.", "details": []})

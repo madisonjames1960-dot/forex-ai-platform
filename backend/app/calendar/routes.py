@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, Query
@@ -11,6 +12,7 @@ from app.db.session import get_db
 from app.intel.explain import explain_event
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
+log = logging.getLogger(__name__)
 
 
 @router.get("")
@@ -18,6 +20,8 @@ def calendar(days: int = Query(7, ge=1, le=7), currency: str | None = None,
              db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     now = datetime.now(timezone.utc)
     refresh = service.refresh(db, now)  # only calls the provider when due and within budget
+    if refresh.get("reason") in ("error", "backoff"):
+        log.warning("calendar refresh %s: %s", refresh.get("reason"), refresh.get("message"))
     ccys = [c.strip().upper() for c in currency.split(",")] if currency else None
     return {"configured": service.configured(), "refresh": refresh, "usage": service.usage(db, now),
             "events": [e | {"explained": explain_event(e)} for e in service.upcoming(db, now, days, ccys)],

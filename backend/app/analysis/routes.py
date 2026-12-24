@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.analysis import conditions, scanner
-from app.analysis.service import analyse_instrument
+from app.analysis.service import analyse_for_display, analyse_instrument
 from app.auth.deps import get_current_user
 from app.calendar import service as calendar
 from app.core.config import get_settings
@@ -36,8 +36,8 @@ def _prices(db=None) -> dict:
         return {}
 
 
-def _full(db: Session, inst: str, prices: dict, now: datetime) -> dict:
-    a = analyse_instrument(db, inst)
+def _full(db: Session, inst: str, prices: dict, now: datetime, display: bool = False) -> dict:
+    a = analyse_for_display(db, inst) if display else analyse_instrument(db, inst)
     ev = calendar.event_risk(db, inst.split("_"), now)
     cond = conditions.evaluate(inst, prices.get(inst), a, ev, now)
     cands = scanner.scan(inst, a)
@@ -51,13 +51,13 @@ def scan_all(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         from app.market_data.watch import enabled
         now = datetime.now(timezone.utc)
         mine = enabled(db)
-        todo = [i for i in mine if not (i in _scan_cache and time.monotonic() - _scan_cache[i][0] < s.analysis_cache_seconds)]
+        todo = [i for i in mine if not (i in _scan_cache and time.monotonic() - _scan_cache[i][0] < s.display_cache_seconds)]
         if todo:
             calendar.refresh(db, now)
             prices = _prices(db)
         try:
             for inst in todo:
-                r = _full(db, inst, prices, now)
+                r = _full(db, inst, prices, now, display=True)
                 _scan_cache[inst] = (time.monotonic(), {"instrument": inst, "alignment": r["alignment"], "summary": r["summary"],
                              "biases": {t: r["timeframes"][t].get("bias") for t in ("D", "H4", "H1")},
                              "regime_h4": r["timeframes"]["H4"].get("regime", {}).get("regime"),

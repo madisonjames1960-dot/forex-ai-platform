@@ -439,3 +439,17 @@ def test_health_flags_a_strategy_that_fires_far_less_than_tested(client, auth, d
     db.commit()
     act = health.report(db)["strategies"][0]["activity"]
     assert act["flag"] is None and tuple(act["top_blockers"][0]) == ("Spread", 11)
+
+
+def test_dashboard_screens_share_one_analysis_per_pair(monkeypatch):
+    from app.analysis import service as svc
+    svc.clear_cache()
+    calls = []
+    monkeypatch.setattr(svc, "analyse_instrument", lambda db, inst: calls.append(inst) or {"instrument": inst})
+    assert svc.analyse_for_display(None, "EUR_USD") == {"instrument": "EUR_USD"}
+    svc.analyse_for_display(None, "EUR_USD")
+    svc.analyse_for_display(None, "GBP_USD")
+    assert calls == ["EUR_USD", "GBP_USD"]
+    svc.clear_cache()
+    svc.analyse_for_display(None, "EUR_USD")
+    assert calls == ["EUR_USD", "GBP_USD", "EUR_USD"]

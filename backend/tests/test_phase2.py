@@ -292,3 +292,30 @@ def test_timeframe_ladder_on_demand(client, auth):
 def test_scan_without_provider(client, auth):
     r = client.get("/api/analysis/scan", headers=auth)
     assert r.status_code == 503
+
+
+def test_ff_uses_relay_when_direct_fetch_fails():
+    import httpx
+    from datetime import datetime, timezone
+    from app.calendar.provider import ForexFactoryClient, FF_URL
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if str(request.url) == FF_URL:
+            return httpx.Response(403, text="<html>Request Denied</html>")
+        return httpx.Response(200, json=[{"title": "CPI m/m", "country": "USD", "date": "2026-12-17T08:30:00-05:00",
+                                          "impact": "High", "forecast": "0.2%", "previous": "0.3%"}])
+    c = ForexFactoryClient(transport=httpx.MockTransport(handler), relay_url="https://site.example/feeds/ff-week.json")
+    events, skipped, truncated = c.fetch_events(datetime.now(timezone.utc))
+    assert len(events) == 1 and seen == [FF_URL, "https://site.example/feeds/ff-week.json"]
+
+
+def test_ff_without_relay_reports_the_direct_error():
+    import httpx
+    import pytest
+    from datetime import datetime, timezone
+    from app.calendar.provider import CalendarError, ForexFactoryClient
+    c = ForexFactoryClient(transport=httpx.MockTransport(lambda r: httpx.Response(403, text="no")))
+    with pytest.raises(CalendarError, match="403"):
+        c.fetch_events(datetime.now(timezone.utc))

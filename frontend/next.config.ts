@@ -19,7 +19,11 @@ const nextConfig: NextConfig = {
     },
   },
   async rewrites() {
-    return [{ source: "/api/:path*", destination: `${apiOrigin}/api/:path*` }];
+    return [
+      { source: "/api/:path*", destination: `${apiOrigin}/api/:path*` },
+      // The free Forex Factory weekly calendar, relayed for the back end when the feed turns its address away.
+      { source: "/feeds/ff-week.json", destination: "https://nfs.faireconomy.media/ff_calendar_thisweek.json" },
+    ];
   },
   async headers() {
     return [

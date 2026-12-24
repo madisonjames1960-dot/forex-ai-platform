@@ -30,6 +30,7 @@ _lock = threading.Lock()
 def clear_cache():
     with _lock:
         _cache.clear()
+    clear_display_cache()
 
 
 def _f(x, nd=6):
@@ -148,6 +149,32 @@ def analyse_instrument(db: Session, instrument: str) -> dict:
     align = alignment(tfs)
     return {"instrument": instrument, "timeframes": tfs, "alignment": align,
             "summary": summary_text(instrument, tfs, align)}
+
+
+# ---- Shared cache for the dashboard screens (scan, Market Intelligence, briefing) ----
+# These screens look at every pair at once. On a small server that is minutes of work, so the screens share one
+# recent result per pair instead of each redoing it. The trading engine never uses this cache.
+_display: dict[str, tuple[float, dict]] = {}
+_display_locks: dict[str, threading.Lock] = {}
+_display_guard = threading.Lock()
+
+
+def analyse_for_display(db: Session, instrument: str) -> dict:
+    max_age = get_settings().display_cache_seconds
+    with _display_guard:
+        lock = _display_locks.setdefault(instrument, threading.Lock())
+    with lock:  # a second screen asking for the same pair waits for the first one's answer
+        hit = _display.get(instrument)
+        if hit and time.monotonic() - hit[0] < max_age:
+            return hit[1]
+        out = analyse_instrument(db, instrument)
+        _display[instrument] = (time.monotonic(), out)
+        return out
+
+
+def clear_display_cache():
+    with _display_guard:
+        _display.clear()
 
 
 def ladder(db: Session, instrument: str, tfs: tuple) -> dict:

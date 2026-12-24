@@ -29,12 +29,12 @@ router = APIRouter(prefix="/api/intel", tags=["intelligence"])
 
 @router.get("/conditions")
 def conditions(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    from app.analysis.service import analyse_instrument
+    from app.analysis.service import analyse_for_display
     from app.market_data.watch import enabled
     rows = []
     for inst in enabled(db):
         try:
-            rows.append(cond.classify(inst, analyse_instrument(db, inst)))
+            rows.append(cond.classify(inst, analyse_for_display(db, inst)))
         except ProviderError as e:
             rows.append({"instrument": inst, "primary": "no_data", "labels": ["no_data"], "label_text": "No data",
                          "headline": f"No price data: {e}", "details": [], "source": "none"})
