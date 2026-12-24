@@ -484,6 +484,12 @@ class PlatformSettings(Base):
     signups_open: Mapped[bool] = mapped_column(Boolean, default=True)
     ai_user_daily_limit: Mapped[int] = mapped_column(Integer, default=30)  # AI calls per non-owner user per day
     max_users: Mapped[int] = mapped_column(Integer, default=200)
+    # Owner's Start/Stop switch: while on, the server runs everyone's trading cycle every few minutes by itself.
+    auto_run_on: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    auto_run_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_run_changed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    auto_run_last_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_run_last_result: Mapped[str | None] = mapped_column(String(500), nullable=True)
     updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 

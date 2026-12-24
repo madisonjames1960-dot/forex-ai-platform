@@ -98,3 +98,40 @@ def put_platform(body: PlatformIn, db: Session = Depends(get_db), owner: User = 
     db.commit()
     audit(db, owner.email, "admin.platform", **body.model_dump())
     return _platform_out(db)
+
+
+# ---------------- automatic trading switch ----------------
+
+class AutoRunIn(BaseModel):
+    on: bool
+
+
+def _auto_run_out(db: Session) -> dict:
+    from app.core.config import get_settings
+    p = platform_settings(db)
+    s = get_settings()
+    return {"on": bool(p.auto_run_on), "minutes": s.auto_run_minutes, "runs_here": s.run_worker,
+            "changed_at": _iso(p.auto_run_changed_at), "changed_by": p.auto_run_changed_by,
+            "last_at": _iso(p.auto_run_last_at), "last_result": p.auto_run_last_result}
+
+
+@router.get("/auto-run")
+def get_auto_run(db: Session = Depends(get_db), _: User = Depends(require_owner)):
+    return _auto_run_out(db)
+
+
+@router.put("/auto-run")
+def put_auto_run(body: AutoRunIn, db: Session = Depends(get_db), owner: User = Depends(require_owner)):
+    from app.core.config import get_settings
+    if body.on and not get_settings().run_worker:
+        raise HTTPException(409, "This server can't run trading by itself. Use the outside timer instead.")
+    p = platform_settings(db)
+    if bool(p.auto_run_on) != body.on:
+        p.auto_run_on = body.on
+        p.auto_run_changed_at = datetime.now(timezone.utc)
+        p.auto_run_changed_by = owner.email
+        if body.on:
+            p.auto_run_last_at = None  # first round within half a minute of Start
+        db.commit()
+        audit(db, owner.email, "admin.auto_run", on=body.on)
+    return _auto_run_out(db)

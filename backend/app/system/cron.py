@@ -99,10 +99,9 @@ def run_user_cycle(user_id: int, started_at: datetime) -> dict:
         db.close()
 
 
-@router.api_route("/api/cron/tick", methods=["GET", "POST"])
-def tick(request: Request, db: Session = Depends(get_db)):
-    if not _authorised(request):
-        raise HTTPException(401, "Wrong scheduler secret.")
+def run_tick(db: Session) -> dict:
+    """One round of scheduled work: the calendar, then every active user's trading cycle. Used by the outside
+    timer (/api/cron/tick) and by the server's own Start/Stop switch (app/system/autorun.py)."""
     started = time.monotonic()
     started_at = datetime.now(timezone.utc)
     try:  # shared by everyone; refreshed here so it stays fresh even when nobody is trading
@@ -125,6 +124,13 @@ def tick(request: Request, db: Session = Depends(get_db)):
         out["job_slices"] = worker.run_for(max(0.0, TICK_BUDGET - (time.monotonic() - started)))
     out["seconds"] = round(time.monotonic() - started, 1)
     return out
+
+
+@router.api_route("/api/cron/tick", methods=["GET", "POST"])
+def tick(request: Request, db: Session = Depends(get_db)):
+    if not _authorised(request):
+        raise HTTPException(401, "Wrong scheduler secret.")
+    return run_tick(db)
 
 
 @router.post("/api/jobs/work")

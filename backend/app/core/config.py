@@ -95,6 +95,10 @@ class Settings(BaseSettings):
     email_from: str = "Forex AI <no-reply@forexai.site>"
     # Website address used in email links. Empty = the first address in FRONTEND_ORIGINS.
     app_url: str = ""
+    # Owner's Start/Stop switch (Admin page): minutes between the server's own trading rounds while it is on, and
+    # the server's public address for its keep-awake request (Render sets RENDER_EXTERNAL_URL itself).
+    auto_run_minutes: float = 5.0
+    public_base_url: str = ""
 
     # Fernet key for saved broker API tokens. Empty = derived from JWT_SECRET.
     encryption_key: str = ""

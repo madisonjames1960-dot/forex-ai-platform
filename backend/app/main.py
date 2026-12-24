@@ -57,8 +57,11 @@ async def lifespan(app: FastAPI):
     # Always-on server: the job worker runs as a thread. Serverless (Vercel): jobs run from /api/cron/tick.
     if get_settings().run_worker:
         from app.jobs import worker
+        from app.system import autorun
         worker.start_thread()
+        autorun.start_thread()  # does nothing until the owner presses Start on the Admin page
         yield
+        autorun.stop_thread()
         worker.stop()
     else:
         yield
