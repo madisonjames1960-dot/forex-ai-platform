@@ -1,5 +1,6 @@
 import os
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 
@@ -34,6 +35,20 @@ _STARTED = time.monotonic()
 _first_request = True
 
 
+def _rotate_keys() -> None:
+    try:
+        from app.core.crypto import rotate_saved_tokens
+        from app.db.session import get_db
+        gen = get_db()
+        db = next(gen)
+        try:
+            rotate_saved_tokens(db)
+        finally:
+            db.close()
+    except Exception:
+        log.exception("moving saved broker keys to ENCRYPTION_KEY failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Preview builds share the live database, so only the live (production) build may change its tables.
@@ -43,17 +58,9 @@ async def lifespan(app: FastAPI):
             upgrade_head()
         except Exception:  # the app still starts; /api/health will show the database problem
             log.exception("automatic migration failed")
-        try:  # move saved broker keys to ENCRYPTION_KEY when it is set (no-op otherwise, and once done)
-            from app.core.crypto import rotate_saved_tokens
-            from app.db.session import get_db
-            gen = get_db()
-            db = next(gen)
-            try:
-                rotate_saved_tokens(db)
-            finally:
-                db.close()
-        except Exception:
-            log.exception("moving saved broker keys to ENCRYPTION_KEY failed")
+        # Move saved broker keys to ENCRYPTION_KEY when it is set (no-op otherwise, and once done). Done in the
+        # background so the server answers sooner after waking.
+        threading.Thread(target=_rotate_keys, name="key-move", daemon=True).start()
     # Always-on server: the job worker runs as a thread. Serverless (Vercel): jobs run from /api/cron/tick.
     if get_settings().run_worker:
         from app.jobs import worker

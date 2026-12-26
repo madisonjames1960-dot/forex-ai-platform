@@ -56,7 +56,28 @@ function messageFrom(detail: unknown, fallback: string): { msg: string; code?: s
   return { msg: fallback };
 }
 
+// Requests that are safe to send again when the first try never reached Forex AI (it was still starting up):
+// anything that only reads, and signing in.
+const RETRY_POSTS = ["/api/auth/login"];
+function canRetry(path: string, init: RequestInit) {
+  const method = (init.method || "GET").toUpperCase();
+  return method === "GET" || RETRY_POSTS.some((p) => path.startsWith(p));
+}
+
 export async function api<T>(path: string, init: RequestInit = {}, timeoutMs = 70000): Promise<T> {
+  try {
+    return await apiOnce<T>(path, init, timeoutMs);
+  } catch (e) {
+    // Not reached yet because the back end is waking: wait for it (the loading screen shows meanwhile), then try once more.
+    if (!(e instanceof ApiError && e.status === 0) || typeof window === "undefined" || !canRetry(path, init)) throw e;
+    const { markNotReady, waitForWake } = await import("@/lib/useServerWake");
+    markNotReady();
+    if (!(await waitForWake())) throw e;
+    return apiOnce<T>(path, init, timeoutMs);
+  }
+}
+
+async function apiOnce<T>(path: string, init: RequestInit = {}, timeoutMs = 70000): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const headers: Record<string, string> = { "Content-Type": "application/json" };

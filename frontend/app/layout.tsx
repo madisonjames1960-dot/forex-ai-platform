@@ -26,6 +26,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className="h-full antialiased">
+      <head>
+        {/* Start waking the back end the moment any page opens, before the app's code has loaded. */}
+        <script dangerouslySetInnerHTML={{ __html: "try{fetch('/api/health',{cache:'no-store'}).catch(function(){})}catch(e){}" }} />
+      </head>
       <body className="min-h-full font-sans">
         <PwaRegister />
         {children}

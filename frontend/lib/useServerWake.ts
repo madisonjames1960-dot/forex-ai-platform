@@ -62,6 +62,33 @@ function start() {
   })();
 }
 
+// The back end stopped answering after it was ready (it may have gone back to sleep): check again from scratch.
+export function markNotReady() {
+  if (current.ready || current.failed) {
+    publish({ ready: false, seconds: 0, slow: false, failed: false });
+    start();
+  }
+}
+
+// Resolves true once the back end answers (starting the check if needed), false if it gives up or maxMs passes.
+export function waitForWake(maxMs = 240_000): Promise<boolean> {
+  if (current.ready) return Promise.resolve(true);
+  start();
+  return new Promise((resolve) => {
+    const done = (ok: boolean) => {
+      listeners.delete(listen);
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const listen: Listener = (st) => {
+      if (st.ready) done(true);
+      else if (st.failed) done(false);
+    };
+    const timer = setTimeout(() => done(current.ready), maxMs);
+    listeners.add(listen);
+  });
+}
+
 // Try again after "failed" (the Reload button uses a full page load instead).
 export function retryWake() {
   if (!current.ready) {
