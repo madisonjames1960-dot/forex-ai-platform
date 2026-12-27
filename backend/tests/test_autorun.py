@@ -13,6 +13,7 @@ PW = "a-strong-pass-123"
 @pytest.fixture(autouse=True)
 def _server_can_run(monkeypatch):
     monkeypatch.setattr(get_settings(), "run_worker", True)  # tests run with RUN_WORKER=false
+    monkeypatch.setattr(get_settings(), "auto_trading_allowed", True)  # these tests are about the approved switch
 
 
 def _friend(client, auth):

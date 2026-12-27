@@ -4,7 +4,7 @@ import { Badge, Button } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 
 export type RunnerInfo = { last_seen: string | null; seconds_ago: number | null; running: boolean; message: string | null;
-  auto_run_on?: boolean; auto_run_available?: boolean; auto_run_minutes?: number };
+  auto_run_on?: boolean; auto_run_available?: boolean; auto_run_minutes?: number; auto_run_locked?: boolean };
 
 // Your own Start/Stop switch: while on, the server checks your account every few minutes by itself, even with the
 // site closed. It changes only your account; each person starts and stops their own.
@@ -48,7 +48,9 @@ export default function AutoRunCard({ runner, onChange, onRunOnce, busyOutside }
       {runner.message && runner.message !== "OK" && <p className="mt-1 text-xs text-muted">Last note: {runner.message}</p>}
       {error && <p className="mt-2 text-xs text-down">{error}</p>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        {runner.auto_run_available === false ? (
+        {runner.auto_run_locked && !on ? (
+          <p className="text-xs text-warn">Trading is manual for now: automatic trading is off until the owner approves it. Use &quot;Run one check now&quot; when you want Forex AI to check your account.</p>
+        ) : runner.auto_run_available === false ? (
           <p className="text-xs text-warn">This server can&apos;t run trading by itself.</p>
         ) : on ? (
           <Button variant="ghost" onClick={() => set(false)} disabled={busy}>{busy ? "Stopping..." : "Stop automatic trading"}</Button>

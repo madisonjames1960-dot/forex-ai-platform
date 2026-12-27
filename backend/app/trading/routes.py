@@ -87,7 +87,9 @@ def overview(db: Session = Depends(get_db), _: User = Depends(get_current_user))
         "controls": {"mode": sysrow.mode, "new_trades_enabled": sysrow.new_trades_enabled, "emergency_stop": sysrow.emergency_stop},
         "runner": {"last_seen": hb.isoformat() if hb else None, "seconds_ago": None if age is None else round(age),
                    "running": age is not None and age < RUNNER_STALE_SECONDS, "message": sysrow.runner_message,
-                   "auto_run_on": bool(sysrow.auto_run_on), "auto_run_available": get_settings().run_worker,
+                   "auto_run_on": bool(sysrow.auto_run_on) and get_settings().auto_trading_allowed,
+                   "auto_run_available": get_settings().run_worker,
+                   "auto_run_locked": not get_settings().auto_trading_allowed,
                    "auto_run_minutes": get_settings().auto_run_minutes},
         "open_positions": [_pos(p, quotes) for p in open_pos],
         "broker": {"name": sysrow.broker, "real_broker": sysrow.broker not in ("paper", "signals"),
@@ -113,13 +115,15 @@ def set_auto_run(body: AutoRunIn, db: Session = Depends(get_db), user: User = De
     s = get_settings()
     if body.on and not s.run_worker:
         raise HTTPException(409, "This server can't run trading by itself.")
+    from app.system import autorun
+    if body.on and not autorun.allowed():
+        raise HTTPException(409, autorun.LOCKED)
     sysrow = st.system_state(db)
     if bool(sysrow.auto_run_on) != body.on:
         sysrow.auto_run_on = body.on
         sysrow.auto_run_changed_at = datetime.now(timezone.utc)
         db.commit()
         audit(db, user.email, "trading.auto_run", on=body.on)
-        from app.system import autorun
         autorun.poke()
     return {"on": bool(sysrow.auto_run_on), "minutes": s.auto_run_minutes,
             "changed_at": sysrow.auto_run_changed_at.isoformat() if sysrow.auto_run_changed_at else None}

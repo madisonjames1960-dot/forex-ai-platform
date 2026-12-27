@@ -133,6 +133,8 @@ def run_tick(db: Session, only: set[int] | None = None) -> dict:
 def tick(request: Request, db: Session = Depends(get_db)):
     if not _authorised(request):
         raise HTTPException(401, "Wrong scheduler secret.")
+    if not get_settings().auto_trading_allowed:  # manual trading: an outside timer never trades on its own
+        return {"users": 0, "cycles": {}, "waiting": 0, "job_slices": 0, "skipped": "Automatic trading is off until the owner approves it."}
     return run_tick(db)
 
 

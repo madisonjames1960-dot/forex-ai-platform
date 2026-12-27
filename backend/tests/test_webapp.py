@@ -17,6 +17,13 @@ from tests.test_lab import history_transport
 from tests.test_trading import NOW, db, fake, start_paper  # noqa: F401
 
 
+
+@pytest.fixture(autouse=True)
+def _auto_trading_approved(monkeypatch):
+    """The outside timer trades only once the owner approves automatic trading (test_manual_trading.py covers off)."""
+    from app.core.config import get_settings as _gs
+    monkeypatch.setattr(_gs(), "auto_trading_allowed", True)
+
 @pytest.fixture
 def cron_secret(monkeypatch):
     monkeypatch.setattr(get_settings(), "cron_secret", "s3cret-value")

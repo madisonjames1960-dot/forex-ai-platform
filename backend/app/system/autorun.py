@@ -35,8 +35,17 @@ def _settings_row(db):
     return platform_settings(db)
 
 
+LOCKED = "Automatic trading is off until the owner approves it. You can still run a check yourself."
+
+
+def allowed() -> bool:
+    return bool(get_settings().auto_trading_allowed)
+
+
 def users_on(db) -> set[int]:
-    """Active users whose own switch is on."""
+    """Active users whose own switch is on (none while the owner hasn't approved automatic trading)."""
+    if not allowed():
+        return set()
     from sqlalchemy import select
     from app.db.models import SystemState, User
     q = select(SystemState.user_id).join(User, User.id == SystemState.user_id).where(
@@ -128,8 +137,40 @@ def loop() -> None:
         _poke.clear()
 
 
+def switch_all_off() -> int:
+    """Turn every person's switch off (used while automatic trading isn't approved). Returns how many were on."""
+    from sqlalchemy import update
+    from app.db.models import SystemState
+    gen = get_db()
+    db = next(gen)
+    try:
+        n = db.execute(update(SystemState).where(SystemState.auto_run_on.is_(True))
+                       .values(auto_run_on=False, auto_run_changed_at=datetime.now(timezone.utc))
+                       .execution_options(all_users=True)).rowcount
+        db.commit()
+        return n or 0
+    finally:
+        db.close()
+
+
+def _switch_off_when_database_answers() -> None:
+    """Background: switch every person's automatic trading off, retrying every 10 minutes until the database answers."""
+    while not _stop.is_set():
+        try:
+            n = switch_all_off()
+            log.info("automatic trading not approved: %s switch(es) turned off", n)
+            return
+        except Exception as e:
+            log.warning("couldn't turn automatic trading switches off yet: %s", str(e).splitlines()[0][:200])
+        _stop.wait(600)
+
+
 def start_thread() -> threading.Thread:
     _stop.clear()
+    if not allowed():  # manual trading: no rounds, no keep-awake requests; make sure every switch is off
+        t = threading.Thread(target=_switch_off_when_database_answers, name="auto-run-off", daemon=True)
+        t.start()
+        return t
     t = threading.Thread(target=loop, name="auto-run", daemon=True)
     t.start()
     return t

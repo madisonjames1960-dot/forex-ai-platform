@@ -16,6 +16,13 @@ from tests.conftest import automatic
 PW = "a-strong-pass-123"
 
 
+
+@pytest.fixture(autouse=True)
+def _auto_trading_approved(monkeypatch):
+    """The outside timer trades only once the owner approves automatic trading (test_manual_trading.py covers off)."""
+    from app.core.config import get_settings as _gs
+    monkeypatch.setattr(_gs(), "auto_trading_allowed", True)
+
 def login(client, email):
     r = client.post("/api/auth/login", json={"email": email, "password": PW})
     assert r.status_code == 200, r.text

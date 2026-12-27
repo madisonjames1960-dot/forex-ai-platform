@@ -1,5 +1,6 @@
 """Manual approval is enforced 24/7, paper included. Only the owner's own confirmed switch turns automatic trading on;
 no timer, strategy, scheduler or AI command can."""
+import pytest
 import pathlib
 import re
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,13 @@ from app.trading import state as st
 from app.trading.cycle import run_cycle
 from tests.test_trading import NOW, allow_unknown_calendar, db, fake, promising_run  # noqa: F401
 
+
+
+@pytest.fixture(autouse=True)
+def _auto_trading_approved(monkeypatch):
+    """The outside timer trades only once the owner approves automatic trading (test_manual_trading.py covers off)."""
+    from app.core.config import get_settings as _gs
+    monkeypatch.setattr(_gs(), "auto_trading_allowed", True)
 
 def count(db, model):
     return db.scalar(select(func.count()).select_from(model))
