@@ -10,6 +10,13 @@ export default function ServerStatus({ wake }: { wake: WakeState }) {
       </span>
     );
   }
+  if (wake.down) {
+    return (
+      <span className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-400/10 px-3 py-1 text-xs font-medium text-amber-300">
+        <span className="h-2 w-2 rounded-full bg-amber-300" /> Forex AI is down for maintenance. Back soon, and your data is safe.
+      </span>
+    );
+  }
   if (wake.failed) {
     return (
       <span className="inline-flex items-center gap-2 rounded-full border border-down/30 bg-down/10 px-3 py-1 text-xs font-medium text-down">

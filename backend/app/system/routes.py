@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from app.core.config import get_settings
 from app.db.models import AuditLog, SystemState, User
 from app.db.session import get_db
 
+log = logging.getLogger("system")
 router = APIRouter(tags=["system"])
 
 PHASE = {"current": 6, "name": "OANDA Practice Broker",
@@ -21,8 +23,15 @@ def get_state(db: Session) -> SystemState:
 
 @router.get("/api/health")
 def health(db: Session = Depends(get_db)):
-    """Public, minimal. Used by Render's health check and to wake the server."""
-    db.execute(text("select 1"))
+    """Public, minimal. Used by Render's health check and to wake the server. When the database can't be
+    reached the server itself is still fine, so it answers 200 with status "unavailable": the site then shows a
+    clear "back soon" screen instead of loading forever, and a new version can still go live."""
+    try:
+        db.execute(text("select 1"))
+    except Exception as e:
+        db.rollback()
+        log.warning("health: database unavailable: %s", str(e).splitlines()[0][:200])
+        return {"status": "unavailable", "reason": "database"}
     return {"status": "ok"}
 
 

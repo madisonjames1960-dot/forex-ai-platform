@@ -20,7 +20,13 @@ from app.db.session import get_db
 
 log = logging.getLogger("autorun")
 _stop = threading.Event()
-CHECK_SECONDS = 30  # how often the thread looks at the switch
+CHECK_SECONDS = 30  # how often the thread looks while a switch is on
+IDLE_SECONDS = 300  # how often it looks while every switch is off (so the database can rest)
+_poke = threading.Event()  # set when someone presses Start or Stop, so the change is seen at once
+
+
+def poke() -> None:
+    _poke.set()
 PING_SECONDS = 300  # keep-awake request while on (Render sleeps after 15 minutes)
 
 
@@ -102,6 +108,7 @@ def _ping_self() -> None:
 
 def loop() -> None:
     last_ping = 0.0
+    on = False
     while not _stop.is_set():
         try:
             gen = get_db()
@@ -115,9 +122,10 @@ def loop() -> None:
                 if time.monotonic() - last_ping >= PING_SECONDS:
                     _ping_self()
                     last_ping = time.monotonic()
-        except Exception:
+        except Exception:  # keep the last known state: a short database hiccup must not slow trading rounds
             log.error("automatic trading loop error: %s", traceback.format_exc())
-        _stop.wait(CHECK_SECONDS)
+        _poke.wait(CHECK_SECONDS if on else IDLE_SECONDS)
+        _poke.clear()
 
 
 def start_thread() -> threading.Thread:
@@ -129,3 +137,4 @@ def start_thread() -> threading.Thread:
 
 def stop_thread() -> None:
     _stop.set()
+    _poke.set()

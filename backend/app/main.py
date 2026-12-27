@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 
 from app.admin.routes import router as admin_router
 from app.brokers.routes import router as brokers_router
@@ -33,6 +34,9 @@ for noisy in ("httpx", "httpcore", "alembic.runtime.plugins"):
 timing_log = logging.getLogger("app.timing")
 _STARTED = time.monotonic()
 _first_request = True
+
+
+DATABASE_DOWN = "Forex AI is down for maintenance right now. Your account and data are safe. Please try again later."
 
 
 def _rotate_keys() -> None:
@@ -107,6 +111,11 @@ def create_app() -> FastAPI:
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.exception_handler(OperationalError)
+    async def database_down(request: Request, exc: OperationalError):
+        log.warning("database unavailable on %s: %s", request.url.path, str(exc).splitlines()[0][:200])
+        return JSONResponse(status_code=503, content={"detail": DATABASE_DOWN, "code": "database_unavailable"})
 
     @app.exception_handler(Exception)
     async def unhandled(request: Request, exc: Exception):

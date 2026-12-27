@@ -64,15 +64,20 @@ def run_for(seconds: float) -> int:
 _stop = threading.Event()
 
 
-def loop(poll_seconds: float = 2.0) -> None:
+IDLE_SECONDS = 120.0  # with nothing queued, look again this often. Jobs added on this server start at once
+# (queue.wake). A query every few seconds would keep the database awake and use its free monthly allowance.
+
+
+def loop(poll_seconds: float = IDLE_SECONDS) -> None:
     from app.lab import jobs  # noqa: F401  (registers handlers)
     while not _stop.is_set():
         try:
             if not run_once():
-                _stop.wait(poll_seconds)
+                queue.wake.wait(poll_seconds)
+                queue.wake.clear()
         except Exception:
             log.error("worker loop error: %s", traceback.format_exc())
-            _stop.wait(10)
+            _stop.wait(60)
 
 
 def start_thread() -> threading.Thread:
@@ -83,6 +88,7 @@ def start_thread() -> threading.Thread:
 
 def stop() -> None:
     _stop.set()
+    queue.wake.set()
 
 
 if __name__ == "__main__":

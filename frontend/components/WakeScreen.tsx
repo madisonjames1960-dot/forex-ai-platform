@@ -24,6 +24,7 @@ export default function WakeScreen({ wake }: { wake: WakeState }) {
     return () => clearInterval(t);
   }, []);
   const pct = progressFor(wake.seconds, wake.ready);
+  if (wake.down) return <DownScreen />;
 
   return (
     <div className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.22),transparent_60%)] p-6 text-center">
@@ -57,6 +58,22 @@ export default function WakeScreen({ wake }: { wake: WakeState }) {
             <p key={tip} className="mt-6 min-h-10 text-xs text-muted/90">{TIPS[tip]}</p>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+// Shown when Forex AI answers but can't work right now. Calm, clear, and it checks again by itself every minute.
+export function DownScreen() {
+  return (
+    <div className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_top,rgba(139,92,246,0.22),transparent_60%)] p-6 text-center">
+      <div className="w-full max-w-sm" role="status" aria-live="polite">
+        <div className="mx-auto grid h-20 w-20 place-items-center rounded-2xl bg-gradient-to-br from-accent to-indigo-500 text-2xl font-bold text-white shadow-lg shadow-accent/30">FX</div>
+        <h1 className="mt-6 text-lg font-semibold">Forex AI is down for maintenance</h1>
+        <p className="mt-2 text-sm text-muted">We&apos;ll be back soon. Your account, settings and trade history are safe.</p>
+        <p className="mt-4 text-xs text-muted">This page checks again by itself every minute and opens Forex AI as soon as it&apos;s back.</p>
+        <button onClick={() => window.location.reload()}
+          className="mt-5 rounded-xl border border-line px-6 py-2.5 text-sm font-medium hover:bg-white/5">Check now</button>
       </div>
     </div>
   );

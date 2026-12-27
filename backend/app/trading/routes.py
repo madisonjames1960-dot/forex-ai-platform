@@ -119,6 +119,8 @@ def set_auto_run(body: AutoRunIn, db: Session = Depends(get_db), user: User = De
         sysrow.auto_run_changed_at = datetime.now(timezone.utc)
         db.commit()
         audit(db, user.email, "trading.auto_run", on=body.on)
+        from app.system import autorun
+        autorun.poke()
     return {"on": bool(sysrow.auto_run_on), "minutes": s.auto_run_minutes,
             "changed_at": sysrow.auto_run_changed_at.isoformat() if sysrow.auto_run_changed_at else None}
 

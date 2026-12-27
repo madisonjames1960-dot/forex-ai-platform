@@ -31,11 +31,18 @@ function NumField({ label, value, onChange, step, min, max, hint }: {
   );
 }
 
+const isActive = (j: Job) => j.status === "queued" || j.status === "running";
+
 export default function LabPage() {
   const strategies = usePolling(() => api<{ strategies: StrategyInfo[] }>("/api/lab/strategies"), 600000, "", "lab-strategies");
   const coverage = usePolling(() => api<{ coverage: Coverage[] }>("/api/lab/data"), 30000, "", "lab-data");
-  const jobs = usePolling(() => api<{ jobs: Job[] }>("/api/lab/jobs?limit=15"), 3000, "", "lab-jobs");
-  const active = jobs.data?.jobs.filter((j) => j.status === "queued" || j.status === "running") ?? [];
+  // Every 3 s while a job is waiting or running, otherwise every minute (each look reads the database).
+  const [jobsFast, setJobsFast] = useState(true);
+  const jobs = usePolling(() => api<{ jobs: Job[] }>("/api/lab/jobs?limit=15").then((d) => {
+    setJobsFast(d.jobs.some(isActive));
+    return d;
+  }), jobsFast ? 3000 : 60000, "", "lab-jobs");
+  const active = jobs.data?.jobs.filter(isActive) ?? [];
   const working = useJobDriver(active.length > 0, jobs.refresh);
   const lastBacktest = jobs.data?.jobs.find((j) => j.kind === "backtest" && j.status === "done");
   const result = usePolling(() => (lastBacktest ? api<Job>(`/api/lab/jobs/${lastBacktest.id}`) : Promise.resolve(null)), 600000, String(lastBacktest?.id ?? "none"));

@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+import threading
 import time
+from collections import OrderedDict
 
 from app.db.models import Candle
 from app.execution.oanda_broker import BrokerUncertain
@@ -14,7 +16,39 @@ from app.market_data.instruments import TIMEFRAMES
 PAGE = 5000
 
 
+# The coverage table counts every stored candle, which is heavy work for the database. The Lab page asks for it
+# often, so the answer is kept for a few minutes and cleared when a download saves new history.
+COVERAGE_SECONDS = 600
+_coverage: dict = {"at": 0.0, "rows": None}
+# The last few histories the Lab tested, kept in memory. A repeat test reads only the newest candles from the
+# database instead of all 5 years again (one 5-year 15-minute history is about 12 MB of database traffic).
+FRAME_SLOTS = 3
+FRAME_MAX_ROWS = 400_000  # never keep a history bigger than this in memory
+REFRESH_DAYS = 30  # re-read this many recent days on every use, so newly completed candles are included
+_frames: "OrderedDict[tuple[str, str], tuple[datetime | None, object]]" = OrderedDict()
+_lock = threading.Lock()
+
+
+def forget(instrument: str | None = None, timeframe: str | None = None) -> None:
+    """New history was saved: drop what is kept in memory for it."""
+    with _lock:
+        _coverage["rows"] = None
+        for key in list(_frames):
+            if (instrument is None or key[0] == instrument) and (timeframe is None or key[1] == timeframe):
+                del _frames[key]
+
+
 def coverage(db: Session) -> list[dict]:
+    with _lock:
+        if _coverage["rows"] is not None and time.monotonic() - _coverage["at"] < COVERAGE_SECONDS:
+            return _coverage["rows"]
+    out = _coverage_query(db)
+    with _lock:
+        _coverage.update(at=time.monotonic(), rows=out)
+    return out
+
+
+def _coverage_query(db: Session) -> list[dict]:
     rows = db.execute(
         select(Candle.instrument, Candle.granularity, func.min(Candle.time), func.max(Candle.time), func.count(),
                func.count(Candle.spread))
@@ -87,11 +121,46 @@ def sync(ctx, db: Session, instruments: list[str], timeframe: str, years: float)
                 ctx.checkpoint({"saved": summary, "cursor": cursors}, min_seconds=15)
         summary[inst] = saved
         cursors[inst] = end.isoformat()  # finished: a later slice of this job skips it
+        forget(inst, timeframe)
         ctx.progress((n + 1) / total, f"{inst.replace('_', '/')} done")
     return {"saved": summary, "timeframe": timeframe, "years": years}
 
 
 def load_frame(db: Session, instrument: str, timeframe: str, start: datetime | None = None, end: datetime | None = None):
+    """Complete candles in [start, end), as floats. Uses the copy kept in memory when it covers the period."""
+    import pandas as pd
+    key = (instrument, timeframe)
+    with _lock:
+        hit = _frames.get(key)
+        if hit is not None:
+            _frames.move_to_end(key)
+    df = None
+    if hit is not None:
+        kept_from, kept = hit
+        if not kept.empty and (kept_from is None or (start is not None and start >= kept_from)):
+            since = kept.index[-1].to_pydatetime() - timedelta(days=REFRESH_DAYS)
+            fresh = _query_frame(db, instrument, timeframe, since, None)
+            df = pd.concat([kept[kept.index < pd.Timestamp(since)], fresh])
+            kept_from_new = kept_from
+    if df is None:
+        df = _query_frame(db, instrument, timeframe, start, None)
+        kept_from_new = start
+    if not df.empty and len(df) <= FRAME_MAX_ROWS:
+        with _lock:
+            _frames[key] = (kept_from_new, df)
+            _frames.move_to_end(key)
+            while len(_frames) > FRAME_SLOTS:
+                _frames.popitem(last=False)
+    if df.empty:
+        return df
+    if start is not None:
+        df = df[df.index >= pd.Timestamp(start)]
+    if end is not None:
+        df = df[df.index < pd.Timestamp(end)]
+    return df.copy()  # callers may change their copy; the one kept in memory stays as stored
+
+
+def _query_frame(db: Session, instrument: str, timeframe: str, start: datetime | None, end: datetime | None):
     import pandas as pd
     q = select(Candle.time, Candle.open, Candle.high, Candle.low, Candle.close, Candle.spread).where(
         Candle.instrument == instrument, Candle.granularity == timeframe, Candle.complete.is_(True))

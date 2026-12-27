@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy.orm import defer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -116,7 +117,7 @@ def start_backtest(body: BacktestIn, db: Session = Depends(get_db), user: User =
 
 @router.get("/jobs")
 def jobs(limit: int = 20, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    rows = db.scalars(select(Job).order_by(Job.id.desc()).limit(min(max(limit, 1), 100))).all()
+    rows = db.scalars(select(Job).options(defer(Job.result)).order_by(Job.id.desc()).limit(min(max(limit, 1), 100))).all()
     return {"jobs": [queue.as_dict(j) for j in rows]}
 
 

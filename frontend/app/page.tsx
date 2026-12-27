@@ -109,7 +109,12 @@ export default function Home() {
               See what it does
             </a>
           </div>
-          {!wake.ready && !wake.failed && (
+          {wake.down && (
+            <p className="mx-auto mt-3 max-w-md text-xs text-amber-300">
+              Forex AI is down for maintenance right now. It will be back soon, and your account and data are safe.
+            </p>
+          )}
+          {!wake.ready && !wake.failed && !wake.down && (
             <p className="mx-auto mt-3 max-w-md text-xs text-muted">
               Forex AI is getting ready for you. This takes a few seconds, sometimes up to a minute. Read on meanwhile.
             </p>

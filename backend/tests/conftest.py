@@ -72,6 +72,8 @@ def clean_db(request):
     mroutes._watch_cache.clear()
     from app.analysis import routes as aroutes
     aroutes._scan_cache.clear()
+    from app.lab import history as lab_history
+    lab_history.forget()
     TEST_USER["id"] = None
     if "db" in request.fixturenames and "auth" not in request.fixturenames:
         TEST_USER["id"] = make_user()

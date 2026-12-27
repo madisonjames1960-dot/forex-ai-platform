@@ -4,6 +4,7 @@ Jobs are claimed with SELECT ... FOR UPDATE SKIP LOCKED, so two workers never ta
 A running job writes a heartbeat; if the server sleeps or restarts, jobs with an old heartbeat are
 put back in the queue (up to MAX_ATTEMPTS) instead of being lost.
 """
+import threading
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
@@ -27,10 +28,15 @@ def now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Set when a job is added in this process, so the worker starts it at once instead of waiting for its next look.
+wake = threading.Event()
+
+
 def enqueue(db: Session, kind: str, params: dict, created_by: str) -> Job:
     job = Job(kind=kind, params=params, created_by=created_by, status="queued", progress=0)
     db.add(job)
     db.commit()
+    wake.set()
     return job
 
 
