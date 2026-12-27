@@ -425,7 +425,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
         return notes
     # Manual approval, 24/7 (paper included): unless the owner switched automatic trading on, every trade found
     # becomes an idea for Approve/Reject. No timer, strategy or scheduler changes this.
-    needs_tap = asking or not system.auto_approve
+    needs_tap = asking or not ideas_mod.automatic(system)
     for dep in db.scalars(select(StrategyDeployment).where(StrategyDeployment.enabled.is_(True))).all():
         pair = dep.instrument.replace("_", "/")
         strat = registry.get(db, dep.strategy)
@@ -544,7 +544,7 @@ def process_deployments(db: Session, broker, quotes: dict, now: datetime, summar
                            if po else "Already has a limit order for this candle."})
             continue
         db.refresh(system)  # read the owner's switch again right before anything could be sent
-        if needs_tap or not system.auto_approve:  # nothing is sent; the owner taps Approve or Reject
+        if needs_tap or not ideas_mod.automatic(system):  # nothing is sent; the owner taps Approve or Reject
             note = "" if ai_dec is None else f" AI ({dep.ai_review}): {ai_dec}."
             idea = ideas_mod.create(db, dep, sig, result, proposal, bar_time, now)
             if idea is not None:

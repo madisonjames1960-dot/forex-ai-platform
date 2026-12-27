@@ -147,6 +147,9 @@ def switch_all_off() -> int:
         n = db.execute(update(SystemState).where(SystemState.auto_run_on.is_(True))
                        .values(auto_run_on=False, auto_run_changed_at=datetime.now(timezone.utc))
                        .execution_options(all_users=True)).rowcount
+        n += db.execute(update(SystemState).where(SystemState.auto_approve.is_(True))  # "place without my tap"
+                        .values(auto_approve=False, auto_approve_at=None)
+                       .execution_options(all_users=True)).rowcount
         db.commit()
         return n or 0
     finally:

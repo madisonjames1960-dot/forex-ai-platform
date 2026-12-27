@@ -17,6 +17,7 @@ from app.execution.broker import PaperBroker
 from app.market_data.instruments import CATALOGUE, MAJORS, lots
 from app.market_data.sessions import SESSIONS
 from app.strategies import registry
+from app.trading import ideas as ideas_mod
 from app.trading import state as st
 from app.trading.cycle import _quotes, run_cycle
 from app.trading.odds import tested_odds
@@ -391,7 +392,7 @@ def set_mode(body: ModeIn, db: Session = Depends(get_db), user: User = Depends(g
     db.commit()
     audit(db, user.email, "system.mode", before=before, after=body.mode)
     return {"mode": s.mode, "new_trades_enabled": s.new_trades_enabled, "emergency_stop": s.emergency_stop,
-            "approval_required": not s.auto_approve}
+            "approval_required": not ideas_mod.automatic(s)}
 
 
 class SwitchIn(BaseModel):
@@ -859,7 +860,8 @@ def trade_ideas(limit: int = 10, db: Session = Depends(get_db), _: User = Depend
     quotes = _quotes(db)[0] if any(r.status == "pending" for r in rows) else {}
     s = st.system_state(db)
     return {"asking": ideas.asking(db, now),
-            "approval_required": not s.auto_approve, "automatic": bool(s.auto_approve),
+            "approval_required": not ideas.automatic(s), "automatic": ideas.automatic(s),
+            "automatic_locked": not get_settings().auto_trading_allowed,
             "trading_on": ideas.trading_on(s, now), "asking_until": None,
             "items": [ideas.as_dict(r, quotes) for r in rows]}
 
@@ -890,6 +892,8 @@ def automatic_trading(body: AutomaticIn, db: Session = Depends(get_db), user: Us
     """The owner's own switch. Off (the default): every trade, paper included, waits for Approve, 24/7.
     On needs the exact confirmation sentence, typed by the owner. No timer, strategy, scheduler or AI command calls this."""
     from app.trading import ideas
+    if body.on and not get_settings().auto_trading_allowed:
+        raise HTTPException(409, "Trades can't go out without your tap right now: each trade waits for your own Approve.")
     if body.on and body.confirm.strip() != AUTO_CONFIRM:
         raise HTTPException(422, f'To let trades go out without your tap, type exactly: "{AUTO_CONFIRM}".')
     ideas.set_automatic(db, body.on, user.email, datetime.now(timezone.utc))

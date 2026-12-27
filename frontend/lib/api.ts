@@ -263,7 +263,7 @@ export type TradeMemory = { how: string; regime: string | null; regime_text: str
   plan_verdict: string | null; confidence: string | null; expected_entry: number | null; fill: number; slippage_pips: number | null;
   spread_pips: number | null; planned_stop: number; planned_target: number | null; saved_at: string };
 export type TradeIdeaList = { asking: boolean; asking_until: string | null; items: TradeIdea[];
-  approval_required: boolean; automatic: boolean; trading_on: boolean };
+  approval_required: boolean; automatic: boolean; trading_on: boolean; automatic_locked?: boolean };
 // Watchlist: every strategy on every supported instrument. score = share of the strategy's entry rules met (never a win chance).
 export type WatchStage = "candidate" | "rejected" | "almost" | "developing" | "invalidated" | "none" | "no_data";
 export type WatchCheck = { approved: boolean; direction: "buy" | "sell"; entry: number; limit: boolean; stop: number; target: number | null;

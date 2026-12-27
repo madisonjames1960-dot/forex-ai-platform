@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CONTROLS_EVENT } from "@/components/Controls";
 import { Badge, Button, Card } from "@/components/ui";
 import { api, ApiError, TradeIdea, TradeIdeaList } from "@/lib/api";
@@ -15,6 +15,8 @@ const STATUS: Record<TradeIdea["status"], { text: string; tone: "up" | "down" | 
   expired: { text: "Expired", tone: "muted" },
   failed: { text: "Not placed", tone: "warn" },
 };
+
+const LOOK_EVERY = 5 * 60_000;
 
 export function useTradeIdeas() {
   return usePolling(() => api<TradeIdeaList>("/api/trade-ideas?limit=10"), 15000, "", "trade-ideas");
@@ -81,6 +83,26 @@ export function TradeIdeasCard() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const d = q.data;
+  // While you are on this page and looking for trades, Forex AI looks again every 5 minutes. Nothing runs when the
+  // page is closed or hidden, and every trade it finds still waits for your Approve.
+  const looking = !!d?.trading_on && !d?.automatic;
+  const busyRef = useRef(false);
+  const refresh = q.refresh;
+  useEffect(() => {
+    if (!looking) return;
+    const t = setInterval(async () => {
+      if (document.hidden || busyRef.current) return;
+      busyRef.current = true;
+      try {
+        const r = await api<{ ideas?: TradeIdea[] }>("/api/trade-ideas/find", { method: "POST" }, 120000);
+        if (r.ideas?.length) setMsg(`Found ${r.ideas.length}. Approve or reject below.`);
+      } catch { /* the next look tries again */ } finally {
+        busyRef.current = false;
+        refresh();
+      }
+    }, LOOK_EVERY);
+    return () => clearInterval(t);
+  }, [looking, refresh]);
   if (!d) return null;
   const pending = d.items.filter((i) => i.status === "pending");
   const recent = d.items.filter((i) => i.status !== "pending").slice(0, 3);
@@ -90,7 +112,7 @@ export function TradeIdeasCard() {
       const r = await api<{ ok: boolean; why?: string; ideas: TradeIdea[]; checked: { pair: string; strategy: string; result: string }[];
         verdict?: "TRADE" | "NO TRADE"; no_trade_text?: string | null }>("/api/trade-ideas/find", { method: "POST" }, 120000);
       setMsg(r.ideas?.length ? `Found ${r.ideas.length}. Approve or reject below.`
-        : (r.no_trade_text ?? r.why ?? "NO TRADE right now.") + (r.ok ? "\nI'll keep looking and send an alert." : ""));
+        : (r.no_trade_text ?? r.why ?? "NO TRADE right now.") + (r.ok ? "\nI'll keep looking every 5 minutes while this page is open." : ""));
     } catch (e) {
       setMsg(e instanceof ApiError ? e.message : "Request failed");
     } finally { setBusy(false); q.refresh(); }
@@ -103,12 +125,14 @@ export function TradeIdeasCard() {
     <Card title="Trades to approve" right={d.trading_on
       ? <Button variant="ghost" className="!px-3 !py-1.5 text-xs" disabled={busy} onClick={find}>Look again now</Button>
       : <Button className="!px-3 !py-1.5 text-xs" disabled={busy} onClick={find}>Find a trade now</Button>}>
-      <ApprovalSwitch automatic={d.automatic} onChange={q.refresh} />
+      {d.automatic_locked && !d.automatic
+        ? <p className="mb-3 rounded-xl border border-up/40 bg-up/5 p-3 text-sm"><b>You approve your own trades.</b> Every trade the bot finds for your account waits here for your Approve or Reject. Nothing is placed without your tap, and nobody else can approve for you.</p>
+        : <ApprovalSwitch automatic={d.automatic} onChange={q.refresh} />}
       <p className="mb-3 text-sm text-muted">
         {d.trading_on
           ? (d.automatic
             ? "The bot is looking for trades and placing them by itself (you switched automatic trading on). Every risk check still applies."
-            : "The bot is looking for trades. Each one waits here for your Approve or Reject, and you get an alert. Nothing is placed without your tap.")
+            : "The bot is looking for trades while this page is open (every 5 minutes). Each one waits here for your Approve or Reject. Nothing is placed without your tap.")
           : "Tap Find a trade now, or tell the Tutor \"I want to trade today\". Each trade the bot finds waits here for your Approve or Reject."}
       </p>
       {d.trading_on && !d.automatic && (

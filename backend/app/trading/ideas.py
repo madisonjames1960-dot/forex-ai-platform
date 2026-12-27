@@ -39,21 +39,28 @@ def trading_on(s, now: datetime) -> bool:
     return (s.mode == "paper" and s.new_trades_enabled) or window
 
 
+def automatic(s) -> bool:
+    """The person's own "place trades without my tap" switch, which counts only once the owner has approved automatic
+    trading (AUTO_TRADING_ALLOWED). Until then every trade waits for its owner's Approve."""
+    from app.core.config import get_settings
+    return bool(s.auto_approve) and bool(get_settings().auto_trading_allowed)
+
+
 def asking(db: Session, now: datetime) -> bool:
     """True = every trade found becomes an idea that waits for the owner's Approve (never an order by itself).
     This is the default, around the clock, paper included. Only the owner's own switch (auto_approve) ends it for
     paper trading; a "find me a trade" window always asks."""
     s = st.system_state(db)
     window = s.ask_until is not None and now < s.ask_until
-    return window or (trading_on(s, now) and not s.auto_approve)
+    return window or (trading_on(s, now) and not automatic(s))
 
 
 def approval_required(db: Session) -> bool:
-    return not st.system_state(db).auto_approve
+    return not automatic(st.system_state(db))
 
 
 def always(s) -> bool:
-    return not s.auto_approve
+    return not automatic(s)
 
 
 def start_window(db: Session, now: datetime, actor: str) -> datetime:

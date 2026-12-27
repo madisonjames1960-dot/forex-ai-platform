@@ -78,6 +78,8 @@ def clean_db(request):
     if "db" in request.fixturenames and "auth" not in request.fixturenames:
         TEST_USER["id"] = make_user()
     yield
+    from app.core.config import get_settings
+    get_settings().auto_trading_allowed = False
     TEST_USER["id"] = None
     service.set_adapter(None)
     service.clear_quote_cache()
@@ -116,5 +118,7 @@ def _no_auto_watchlist(monkeypatch, request):
 def automatic(client, headers):
     """The owner switches automatic trading on (default off: every trade waits for Approve). For tests of placing,
     filling and managing trades; the approval rule itself is tested in test_approval.py."""
+    from app.core.config import get_settings
+    get_settings().auto_trading_allowed = True  # the owner's approval of automatic trading (reset after each test)
     r = client.post("/api/trading/automatic", headers=headers, json={"on": True, "confirm": "I want automatic trades"})
     assert r.status_code == 200, r.text

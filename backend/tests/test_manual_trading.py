@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.db.models import SystemState
 from app.db.session import get_db
 from app.system import autorun
+from tests.test_trading import allow_unknown_calendar, db, fake, promising_run  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -45,3 +46,25 @@ def test_outside_timer_never_trades(client, auth, monkeypatch):
 def test_a_check_you_ask_for_still_works(client, auth):
     r = client.post("/api/trading/cycle", headers=auth)
     assert r.status_code == 200
+
+
+def test_nobody_can_switch_off_their_own_approval(client, auth):
+    r = client.post("/api/trading/automatic", headers=auth, json={"on": True, "confirm": "I want automatic trades"})
+    assert r.status_code == 409 and "your own Approve" in r.json()["detail"]
+    body = client.get("/api/trade-ideas", headers=auth).json()
+    assert body["approval_required"] is True and body["automatic"] is False and body["automatic_locked"] is True
+
+
+def test_a_trade_found_waits_for_approve_even_if_automatic_was_left_on(client, auth, db, fake):
+    from sqlalchemy import func, select
+    from app.db.models import Position, TradeIdea
+    from app.trading import state as st
+    from app.trading.cycle import run_cycle
+    from tests.test_approval import paper_with_strategy
+    from tests.test_trading import NOW
+    paper_with_strategy(client, auth, db)
+    st.system_state(db).auto_approve = True  # left on from before
+    db.commit()
+    run_cycle(db, NOW)
+    assert db.scalar(select(func.count()).select_from(Position)) == 0
+    assert db.scalar(select(func.count()).select_from(TradeIdea)) == 1
